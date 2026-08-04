@@ -1,0 +1,181 @@
+# QuantileRandomForests.jl
+
+A pure-Julia implementation of **Quantile Regression Forests** (Meinshausen, 2006)
+with an [MLJ](https://juliaai.github.io/MLJ.jl/) model interface.
+
+Where an ordinary random forest predicts the **mean** of the training targets in
+each leaf, a quantile regression forest **keeps the target values** that fall in
+each leaf and reconstructs the full conditional distribution `F(y | x)` from those
+values across all trees. From that distribution you can read off **any quantile** —
+so a single fitted forest gives you point predictions *and* prediction intervals /
+uncertainty estimates.
+
+- Multi-threaded fitting and prediction (`Threads.@threads`).
+- Meinshausen-exact **weighted** quantiles (with an optional faster pooling mode).
+- Five interpolation methods (`:linear`, `:lower`, `:higher`, `:midpoint`, `:nearest`).
+- Full MLJ integration: `machine`, `fit!`, `predict`, `evaluate`, `CV`, tuning,
+  pipelines, and `ConformalPrediction.jl`.
+
+---
+
+## Table of contents
+
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Hyperparameters](#hyperparameters)
+- [Prediction API](#prediction-api)
+- [Documentation](#documentation)
+- [Reference](#reference)
+
+---
+
+## Installation
+
+The package is not registered; add it by path or Github (adjust to wherever the repo lives):
+
+```julia
+using Pkg
+Pkg.develop(path="path/to/QuantileRandomForests")
+
+# or 
+Pkg.add("https://github.com/allixender/QuantileRandomForests.jl")
+```
+
+Dependencies (`DecisionTree`, `MLJModelInterface`, `StatsBase`, `Tables`, …) resolve
+automatically. Requires **Julia ≥ 1.9** and **DecisionTree.jl 0.12**.
+
+To can use the multi-threaded fit/predict, start Julia with more than one thread:
+
+```bash
+julia -t auto          # or: JULIA_NUM_THREADS=4 julia
+```
+
+---
+
+## Quick start
+
+### With MLJ
+
+```julia
+using MLJ, QuantileRandomForests
+
+X, y = make_regression(1000, 5; noise=0.5, rng=42)
+
+model = QuantileRandomForestRegressor(
+    n_trees          = 200,
+    min_samples_leaf = 10,
+    quantiles        = [0.05, 0.5, 0.95],
+    rng              = 42,
+)
+
+mach = machine(model, X, y)
+fit!(mach)
+
+ŷ = predict(mach, X)          # median (point prediction), length == nrows(X)
+
+# Arbitrary quantiles from the same fitted forest:
+qs = predict_quantiles(mach, X; quantiles=[0.05, 0.5, 0.95])
+# qs[:, 1] = 5th pct   qs[:, 2] = median   qs[:, 3] = 95th pct
+
+feature_importances(mach)     # [:x1 => 0.62, :x3 => 0.11, …], descending
+```
+
+### Standalone (no MLJ)
+
+```julia
+using QuantileRandomForests, Random
+
+X = randn(500, 3)                      # rows = samples, columns = features
+y = 2 .* X[:, 1] .+ 0.3 .* randn(500)
+
+model  = QuantileRandomForestRegressor(n_trees=100, rng=1)
+result = QuantileRandomForests.fit!(model, X, y)     # returns a QRFitResult
+
+qs = predict_quantiles(result, X; quantiles=[0.1, 0.5, 0.9])
+ŷ  = predict_median(result, X)
+```
+
+> `X` has **one sample per row**. Any real `AbstractMatrix` works, as does a Tables.jl
+> table (e.g. a `DataFrame`) — it is converted to `Matrix{Float64}` internally.
+
+---
+
+## Hyperparameters
+
+Set via keyword arguments to `QuantileRandomForestRegressor(; …)`.
+
+| Name | Type | Default | Meaning |
+|------|------|---------|---------|
+| `n_trees` | `Int` | `100` | Number of trees in the forest. |
+| `max_depth` | `Int` | `-1` | Maximum tree depth; `-1` = unlimited. |
+| `min_samples_leaf` | `Int` | `5` | Minimum samples per leaf. Larger ⇒ smoother quantiles; Meinshausen suggests 5–20. |
+| `min_samples_split` | `Int` | `2` | Minimum samples required to split a node. |
+| `n_subfeatures` | `Int` | `0` | Features considered per split. `0` = all, `-1` = `round(sqrt(n_features))`. |
+| `sampling_fraction` | `Float64` | `0.7` | Per-tree sample fraction. `< 1.0` ⇒ subsample **without** replacement; `≥ 1.0` ⇒ full bootstrap **with** replacement. |
+| `quantiles` | `Vector{Float64}` | `[0.1, 0.5, 0.9]` | Default quantiles at predict time (overridable per call). |
+| `interpolation` | `Symbol` | `:linear` | Interpolation between leaf values: `:linear`, `:lower`, `:higher`, `:midpoint`, `:nearest`. |
+| `weighted` | `Bool` | `true` | `true` = Meinshausen-exact weighted quantiles; `false` = equal-weight pooling. |
+| `rng` | `Int` or `AbstractRNG` | `GLOBAL_RNG` | Random seed or RNG (for reproducibility). |
+
+Hyperparameters are validated by MLJ's `clean!`: out-of-range values are reset to
+sane defaults with an explanatory message rather than erroring.
+
+---
+
+## Prediction API
+
+There are three ways to get predictions, from highest to lowest level:
+
+| Call | Returns | Use when |
+|------|---------|----------|
+| `predict(mach, Xnew)` | `Vector` — the **median** (or the single configured quantile) | Standard MLJ point-prediction workflow. |
+| `predict_quantiles(mach, Xnew; …)` | `Matrix{Float64}` `(n_samples, n_quantiles)` | Quantiles / intervals from a fitted machine. |
+| `predict_quantiles(fr, X; quantiles, interpolation, weighted)` | `Matrix{Float64}` | Same, without MLJ — from a standalone fit result. |
+| `predict_median(fr, X)` / `predict_median(mach, X)` | `Vector{Float64}` — the median | You want just the median. |
+
+`predict_quantiles` and `predict_median` accept either a **fit result** (the value
+returned by the standalone `fit!`, or `mach.fitresult`) or, when MLJBase is loaded, the
+**machine** itself. The fit-result form keeps them usable without MLJ loaded. Either way
+you can query any quantiles from a forest that was fitted once:
+
+```julia
+qs   = predict_quantiles(fr, Xm)                          # uses the model's default quantiles
+q90  = predict_quantiles(fr, Xm; quantiles=[0.9])         # a different quantile, no refit
+qlin = predict_quantiles(fr, Xm; interpolation=:nearest)  # a different interpolation, no refit
+```
+
+`X` may be a real `AbstractMatrix` or a Tables.jl table — no manual
+`Float64.(MLJ.matrix(X))` conversion is needed.
+
+---
+
+## Documentation
+
+Full documentation — worked examples, the algorithm, and the API reference — is built
+with [Documenter](https://documenter.juliadocs.org/) and
+[Literate](https://fredrikekre.github.io/Literate.jl/):
+
+```bash
+julia --project=docs -e 'using Pkg; Pkg.develop(path="."); Pkg.instantiate()'
+julia --project=docs docs/make.jl
+# open docs/build/index.html
+```
+
+It covers:
+
+| | |
+|---|---|
+| **Manual** | Hyperparameters · Prediction API · Quantile estimation (weighted vs. pooling, interpolation) · How it works · Performance and threading |
+| **Examples** | Getting started · Prediction intervals (coverage, width, heteroscedastic noise, pinball loss) · Quantile options · MLJ workflows (evaluation, tuning, importances, pipelines, serialization) |
+| **API reference** | Every exported function, plus the MLJ interface methods |
+
+Design rationale, the MLJ interface-hardening record, implementation pitfalls and open
+work live in **[DESIGN.md](DESIGN.md)**.
+
+---
+
+## Reference
+
+Nicolai Meinshausen, "Quantile Regression Forests", *Journal of Machine Learning
+Research*, 7 (2006), 983–999.
+<https://www.jmlr.org/papers/v7/meinshausen06a.html>

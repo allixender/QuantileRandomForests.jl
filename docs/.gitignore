@@ -1,0 +1,5 @@
+build/
+site/
+Manifest.toml
+src/examples/
+src/design.md
