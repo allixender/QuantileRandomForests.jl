@@ -22,17 +22,17 @@ fitted forest gives you point predictions *and* prediction intervals.
 
 ## Installation
 
-The package is not registered; add it by path or from GitHub:
+The package is not registered; add it from GitHub, or by path for local development:
 
 ```julia
 using Pkg
-Pkg.develop(path="path/to/QuantileRandomForests")
-
-# or
 Pkg.add(url="https://github.com/allixender/QuantileRandomForests.jl")
+
+# or, for local development
+Pkg.develop(path="path/to/QuantileRandomForests.jl")
 ```
 
-Requires **Julia ≥ 1.9** and **DecisionTree.jl 0.12**. To use the multi-threaded
+Requires **Julia ≥ 1.10** and **DecisionTree.jl 0.12**. To use the multi-threaded
 fit/predict, start Julia with more than one thread:
 
 ```bash

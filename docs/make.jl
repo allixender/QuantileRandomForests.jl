@@ -27,18 +27,18 @@ for file in EXAMPLES
                       documenter = true, credit = false)
 end
 
-# ---- DESIGN.md is maintained next to the README; mirror it into the docs --------
+# ---- DESIGN.md lives in `misc/`; mirror it into the docs ------------------------
 #
-# Its relative links point at repository files (`src/fit.jl`, `README.md`), which do
-# not exist under `docs/src/`. Rewrite them to the repo on GitHub / to the docs home
+# Its relative links point at repository files (`../src/fit.jl`, `../README.md`), which
+# do not exist under `docs/src/`. Rewrite them to the repo on GitHub / to the docs home
 # so Documenter resolves every link.
 
 const REPO_BLOB = "https://github.com/allixender/QuantileRandomForests.jl/blob/main"
 
-design = read(joinpath(DOCS, "..", "DESIGN.md"), String)
+design = read(joinpath(DOCS, "..", "misc", "DESIGN.md"), String)
 design = replace(design,
-                 r"\]\((src|ext)/" => SubstitutionString("]($(REPO_BLOB)/\\1/"),
-                 "](README.md)" => "](index.md)")
+                 r"\]\(\.\./(src|ext)/" => SubstitutionString("]($(REPO_BLOB)/\\1/"),
+                 "](../README.md)" => "](index.md)")
 write(joinpath(DOCS, "src", "design.md"), design)
 
 # ---- Build ----------------------------------------------------------------------

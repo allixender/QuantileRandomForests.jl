@@ -1,5 +1,9 @@
 # QuantileRandomForests.jl
 
+[![Docs (dev)](https://img.shields.io/badge/docs-dev-blue.svg)](https://allixender.github.io/QuantileRandomForests.jl/dev/)
+[![CI](https://github.com/allixender/QuantileRandomForests.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/allixender/QuantileRandomForests.jl/actions/workflows/CI.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 A pure-Julia implementation of **Quantile Regression Forests** (Meinshausen, 2006)
 with an [MLJ](https://juliaai.github.io/MLJ.jl/) model interface.
 
@@ -31,18 +35,18 @@ uncertainty estimates.
 
 ## Installation
 
-The package is not registered; add it by path or Github (adjust to wherever the repo lives):
+The package is not registered; add it from GitHub, or by path for local development:
 
 ```julia
 using Pkg
-Pkg.develop(path="path/to/QuantileRandomForests")
+Pkg.add(url="https://github.com/allixender/QuantileRandomForests.jl")
 
-# or 
-Pkg.add("https://github.com/allixender/QuantileRandomForests.jl")
+# or
+Pkg.develop(path="path/to/QuantileRandomForests.jl")
 ```
 
 Dependencies (`DecisionTree`, `MLJModelInterface`, `StatsBase`, `Tables`, …) resolve
-automatically. Requires **Julia ≥ 1.9** and **DecisionTree.jl 0.12**.
+automatically. Requires **Julia ≥ 1.10** and **DecisionTree.jl 0.12**.
 
 To can use the multi-threaded fit/predict, start Julia with more than one thread:
 
@@ -170,7 +174,7 @@ It covers:
 | **API reference** | Every exported function, plus the MLJ interface methods |
 
 Design rationale, the MLJ interface-hardening record, implementation pitfalls and open
-work live in **[DESIGN.md](DESIGN.md)**.
+work live in **[misc/DESIGN.md](misc/DESIGN.md)**.
 
 ---
 

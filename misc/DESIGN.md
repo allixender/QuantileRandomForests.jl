@@ -2,7 +2,7 @@
 
 Implementation rationale and interface planning for `QuantileRandomForests.jl` — why
 the package looks the way it does, what was deliberately left out, and what is still
-open. User-facing documentation lives in the [README](README.md) and in `docs/`
+open. User-facing documentation lives in the [README](../README.md) and in `docs/`
 (`julia --project=docs docs/make.jl`).
 
 ## Locked design decisions
@@ -34,7 +34,7 @@ scope. Kept here as the rationale for why the interface looks the way it does.*
 
 The v0.1 MLJ interface worked — `machine` / `fit!` / `predict` / `evaluate` / `TunedModel`
 all functioned — but implemented a thinner slice of `MLJModelInterface` than it should.
-The four gaps below were found by comparing [`mlj_interface.jl`](src/mlj_interface.jl)
+The four gaps below were found by comparing [`mlj_interface.jl`](../src/mlj_interface.jl)
 against **`MLJDecisionTreeInterface` v0.4.4**
 (`~/.julia/packages/MLJDecisionTreeInterface/CXTSl/src/MLJDecisionTreeInterface.jl`),
 which wraps the same `DecisionTree.jl` backend and is therefore the natural reference
@@ -96,8 +96,8 @@ Table→matrix now happens **once** per `evaluate`, and each fold is a cheap `vi
 
 **Consequence, done:** `selectrows` hands back `SubArray`s, so the concrete type
 annotations were relaxed to `AbstractMatrix{<:Real}` / `AbstractVector{<:Real}` in
-[`fit.jl`](src/fit.jl), [`predict.jl`](src/predict.jl) and
-[`tree_utils.jl`](src/tree_utils.jl). Only `y` is materialised (it is stored in the fit
+[`fit.jl`](../src/fit.jl), [`predict.jl`](../src/predict.jl) and
+[`tree_utils.jl`](../src/tree_utils.jl). Only `y` is materialised (it is stored in the fit
 result); the feature matrix is never copied per fold.
 
 #### What G2 actually bought — measured, not assumed
@@ -166,7 +166,7 @@ predict_median(mach, X)
 ```
 
 The machine methods live in a **package extension**
-([`ext/QuantileRandomForestsMLJBaseExt.jl`](ext/QuantileRandomForestsMLJBaseExt.jl)),
+([`ext/QuantileRandomForestsMLJBaseExt.jl`](../ext/QuantileRandomForestsMLJBaseExt.jl)),
 loaded automatically when MLJBase is present — so the core package keeps its light
 dependency set and `Machine` is dispatched on precisely, rather than via an `(Any, Any)`
 catch-all method. Composite machines (pipelines, tuned models) do not expose an inner
