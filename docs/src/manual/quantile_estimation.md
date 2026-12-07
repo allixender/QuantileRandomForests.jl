@@ -38,9 +38,9 @@ qp = predict_quantiles(fr, X; weighted=false)   # pooled approximation
 ```
 
 Prefer the default unless you have profiled, need the extra speed, and know your leaves
-are roughly uniform in size. Both paths run through the same
-[`weighted_quantile`](@ref) routine (pooling simply passes equal weights), so the
-interpolation semantics are identical either way.
+are roughly uniform in size. Both paths respect the same Hazen plotting position and
+five interpolation methods, with the pooling path skipping weight storage and cumulative
+weight normalization.
 
 ## Interpolation methods
 
@@ -60,9 +60,10 @@ predict_quantiles(fr, X; quantiles=[0.6], interpolation=:lower)
 predict_quantiles(fr, X; quantiles=[0.6], interpolation=:higher)
 ```
 
-At a fixed quantile, `:lower ≤ :linear ≤ :higher` always holds. With hundreds of trees
-the pooled distribution is fine-grained and the five methods barely differ; the choice
-matters for small forests, large `min_samples_leaf`, or discrete targets, where
+At a fixed quantile, `:lower ≤ :linear ≤ :higher` always holds; if `q` falls **exactly**
+on a plotting position `p[k]`, all five methods return `v[k]` directly. With hundreds
+of trees the pooled distribution is fine-grained and the five methods barely differ; the
+choice matters for small forests, large `min_samples_leaf`, or discrete targets, where
 `:lower` / `:higher` give a conservative bracket.
 
 ## Plotting position
@@ -79,12 +80,14 @@ Python quantile-forest implementations.
 The routine is exported and usable on its own:
 
 ```julia
-weighted_quantile([1.0, 2, 3, 4], [1.0, 1, 1, 1], 0.5)          # 2.5
-weighted_quantile([10.0, 20.0], [1.0, 3.0], 0.5)                # 17.5 (20.0 has 3x weight)
-weighted_quantile([1.0, 2, 3, 4], ones(4), 0.9; method=:higher) # 4.0
+weighted_quantile([1.0, 2, 3, 4], [1.0, 1, 1, 1], 0.5)              # 2.5
+weighted_quantile([10.0, 20.0], [1.0, 3.0], 0.5)                    # 17.5 (20.0 has 3x weight)
+weighted_quantile([1.0, 2, 3, 4], ones(4), 0.9; method=:higher)     # 4.0
+weighted_quantile([1.0, 2, 3, 4], ones(4), [0.1, 0.5, 0.9])         # sorts once
 ```
 
-Weights must be non-negative. Empty input or a non-positive total weight returns `NaN`;
-a single value is returned unchanged. See [Quantile options: weighting and
-interpolation](@ref) for a worked comparison, and the [API reference](@ref) for the
-full docstring.
+Weights must be finite and non-negative, and quantiles must be finite in `[0, 1]`.
+Zero-weight entries are ignored. Empty input, all-zero weights, or any positive-weight
+`NaN` value returns `NaN`; a single positive-weight value is returned unchanged. See
+[Quantile options: weighting and interpolation](@ref) for a worked comparison, and the
+[API reference](@ref) for the full docstring.

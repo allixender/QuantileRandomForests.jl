@@ -13,6 +13,8 @@ those values across all trees. This yields any conditional quantile — enabling
 # Exports
 - [`QuantileRandomForestRegressor`](@ref) — the model (an `MLJModelInterface.Deterministic`).
 - [`predict_quantiles`](@ref) — predict arbitrary quantiles (the main non-MLJ entry point).
+- [`predict_mean_and_quantiles`](@ref) — single-pass conditional mean + quantiles.
+- [`predict_mean`](@ref) — fast conditional mean (`E[Y | X = x]`).
 - [`predict_median`](@ref) — convenience for the median (`q = 0.5`).
 - [`weighted_quantile`](@ref) — the underlying weighted-quantile primitive.
 
@@ -34,9 +36,10 @@ fit!(mach)
 
 ŷ = predict(mach, X)                                     # median (point prediction)
 
-# Arbitrary quantiles — pass the machine directly (needs MLJBase, which MLJ provides):
+# Arbitrary quantiles (or mean + quantiles in one pass) — pass the machine directly:
 qs = predict_quantiles(mach, X; quantiles=[0.05, 0.5, 0.95])
 #   qs[:, 1] = 5th pct   qs[:, 2] = median   qs[:, 3] = 95th pct
+μ, qs = predict_mean_and_quantiles(mach, X; quantiles=[0.05, 0.5, 0.95])
 
 feature_importances(mach)                                # impurity-based, descending
 ```
@@ -67,7 +70,6 @@ module QuantileRandomForests
 using DecisionTree
 using MLJModelInterface
 using Random
-using Statistics
 using StatsBase
 using Tables
 
@@ -80,6 +82,14 @@ include("fit.jl")
 include("predict.jl")
 include("mlj_interface.jl")
 
-export QuantileRandomForestRegressor, predict_quantiles, predict_median, weighted_quantile
+const predict_mean = MMI.predict_mean
+const predict_median = MMI.predict_median
+
+export QuantileRandomForestRegressor,
+       predict_quantiles,
+       predict_median,
+       predict_mean,
+       predict_mean_and_quantiles,
+       weighted_quantile
 
 end # module

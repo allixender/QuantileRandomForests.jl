@@ -1,5 +1,149 @@
+function _validate_predict_args(fr::QRFitResult, X::AbstractMatrix{<:Real})
+    ns, p = size(X)
+    p == fr.n_features || throw(DimensionMismatch(
+        "X has $p features, but the fitted forest expects $(fr.n_features)"))
+    return ns
+end
+
+function _validate_quantile_args(quantiles, interpolation::Symbol)
+    _check_interpolation(interpolation)
+    qs = collect(Float64, quantiles)
+    for q in qs
+        _check_quantile(q)
+    end
+    return qs
+end
+
+function _predict_chunk!(
+    out::Matrix{Float64},
+    mean_out::Union{Nothing,Vector{Float64}},
+    lo::Int,
+    hi::Int,
+    fr::QRFitResult,
+    X::AbstractMatrix{<:Real},
+    qs::Vector{Float64},
+    interpolation::Symbol,
+    weighted::Bool,
+)
+    T = length(fr.flat_trees)
+    p = fr.n_features
+    x_buf = Vector{Float64}(undef, p)
+    flat_trees = fr.flat_trees
+    leaf_indices = fr.leaf_indices
+    leaf_means = fr.leaf_means
+    y_train = fr.y_train
+
+    if weighted
+        pairs = Tuple{Float64,Float64}[]
+        pbuf = Float64[]
+        for s in lo:hi
+            @inbounds for j in 1:p
+                x_buf[j] = Float64(X[s, j])
+            end
+            empty!(pairs)
+            msum = 0.0
+            n_nonempty = 0
+            for t in 1:T
+                lid = _find_leaf_id(flat_trees[t], x_buf)
+                L = @inbounds leaf_indices[t][lid]
+                m = length(L)
+                m == 0 && continue
+                if mean_out !== nothing
+                    msum += @inbounds leaf_means[t][lid]
+                    n_nonempty += 1
+                end
+                w = 1.0 / (T * m)
+                @inbounds for i in L
+                    push!(pairs, (y_train[i], w))
+                end
+            end
+            if mean_out !== nothing
+                @inbounds mean_out[s] = n_nonempty == 0 ? NaN : msum / n_nonempty
+            end
+            _weighted_quantiles_from_pairs!(out, s, pairs, pbuf, qs, interpolation)
+        end
+    else
+        vb = Float64[]
+        for s in lo:hi
+            @inbounds for j in 1:p
+                x_buf[j] = Float64(X[s, j])
+            end
+            empty!(vb)
+            ysum = 0.0
+            for t in 1:T
+                lid = _find_leaf_id(flat_trees[t], x_buf)
+                L = @inbounds leaf_indices[t][lid]
+                m = length(L)
+                m == 0 && continue
+                if mean_out !== nothing
+                    ysum += @inbounds leaf_means[t][lid] * m
+                end
+                @inbounds for i in L
+                    push!(vb, y_train[i])
+                end
+            end
+            if mean_out !== nothing
+                @inbounds mean_out[s] = isempty(vb) ? NaN : ysum / length(vb)
+            end
+            _unweighted_quantiles_from_vals!(out, s, vb, qs, interpolation)
+        end
+    end
+    return nothing
+end
+
+function _predict_mean_chunk!(
+    out::Vector{Float64},
+    lo::Int,
+    hi::Int,
+    fr::QRFitResult,
+    X::AbstractMatrix{<:Real},
+    weighted::Bool,
+)
+    T = length(fr.flat_trees)
+    p = fr.n_features
+    x_buf = Vector{Float64}(undef, p)
+    flat_trees = fr.flat_trees
+    leaf_means = fr.leaf_means
+
+    if weighted
+        for s in lo:hi
+            @inbounds for j in 1:p
+                x_buf[j] = Float64(X[s, j])
+            end
+            msum = 0.0
+            n_nonempty = 0
+            for t in 1:T
+                lid = _find_leaf_id(flat_trees[t], x_buf)
+                mu = @inbounds leaf_means[t][lid]
+                isnan(mu) && continue
+                msum += mu
+                n_nonempty += 1
+            end
+            @inbounds out[s] = n_nonempty == 0 ? NaN : msum / n_nonempty
+        end
+    else
+        leaf_indices = fr.leaf_indices
+        for s in lo:hi
+            @inbounds for j in 1:p
+                x_buf[j] = Float64(X[s, j])
+            end
+            ysum = 0.0
+            ntotal = 0
+            for t in 1:T
+                lid = _find_leaf_id(flat_trees[t], x_buf)
+                m = @inbounds length(leaf_indices[t][lid])
+                m == 0 && continue
+                ysum += @inbounds leaf_means[t][lid] * m
+                ntotal += m
+            end
+            @inbounds out[s] = ntotal == 0 ? NaN : ysum / ntotal
+        end
+    end
+    return nothing
+end
+
 """
-    predict_quantiles(fr::QRFitResult, X::Matrix{Float64};
+    predict_quantiles(fr::QRFitResult, X;
                       quantiles=fr.quantiles,
                       interpolation=fr.interpolation,
                       weighted=fr.weighted) -> Matrix{Float64}
@@ -19,14 +163,16 @@ needed. With MLJBase loaded, `predict_quantiles(mach, Xnew)` works directly on a
 fitted machine.
 
 # Keyword arguments
-- `quantiles`: quantiles to compute, each in `[0, 1]`. Defaults to the quantiles the
-  model was configured with, but any set can be requested from the same fitted forest.
+- `quantiles`: iterable of quantiles to compute, each in `[0, 1]`. Defaults to the
+  quantiles the model was configured with, but any set can be requested from the same
+  fitted forest.
 - `interpolation`: one of `:linear` (default), `:lower`, `:higher`, `:midpoint`,
   `:nearest` — how to interpolate between bracketing leaf values.
 - `weighted`: `true` (default) uses Meinshausen-exact weights — each in-bag leaf
   occurrence gets weight `1 / (T * m_t)`, where `T` is the number of trees and `m_t`
   the query's leaf size in tree `t`. `false` pools all leaf values with equal weight
-  (faster, but only equal to the exact result when leaf sizes are uniform).
+  (faster, skipping weight bookkeeping, but only equal to the exact result when leaf
+  sizes are uniform).
 
 A sample that reaches a leaf with no in-bag training members in *every* tree yields
 `NaN` for that row (rare; typically only with tiny forests or extreme subsampling).
@@ -40,83 +186,58 @@ lower, median, upper = qs[:, 1], qs[:, 2], qs[:, 3]
 ```
 
 # Performance
-Samples are split into contiguous chunks, one `Threads.@spawn`ed task per chunk. Each
-task owns a reusable `(values, weights)` buffer pair (no per-sample heap allocation);
-each leaf lookup is a single `objectid` hash plus a direct vector index.
+Samples are split into contiguous chunks, one `Threads.@spawn`ed task per chunk (when
+multiple threads and rows are available). Each task owns reusable scratch buffers and
+copies each query row into an L1-contiguous buffer, traverses [`FlatTree`](@ref) routing
+arrays, and sorts gathered values **once per sample** for all requested quantiles.
 
-See also [`predict_median`](@ref), [`QuantileRandomForestRegressor`](@ref).
+See also [`predict_mean_and_quantiles`](@ref), [`predict_mean`](@ref),
+[`predict_median`](@ref), [`QuantileRandomForestRegressor`](@ref).
 """
 function predict_quantiles(
     fr::QRFitResult,
     X::AbstractMatrix{<:Real};
-    quantiles::AbstractVector{<:Real} = fr.quantiles,
+    quantiles = fr.quantiles,
     interpolation::Symbol = fr.interpolation,
     weighted::Bool = fr.weighted,
 )
-    ns = size(X, 1)
-    nq = length(quantiles)
-    T  = length(fr.trees)
+    ns = _validate_predict_args(fr, X)
+    qs = _validate_quantile_args(quantiles, interpolation)
+    nq = length(qs)
     out = Matrix{Float64}(undef, ns, nq)
+    (ns == 0 || nq == 0) && return out
 
-    # Split the samples into contiguous chunks, one task each. Buffers are allocated
-    # *inside* the task, so they are owned by it: `threadid()` must never be used to
-    # index shared buffers — a task may migrate between threads, and `threadid()` can
-    # exceed `nthreads()` when Julia is started with an interactive pool (`-t N,M`).
     nchunks = max(1, min(Threads.nthreads(), ns))
-    chunk = cld(ns, nchunks)
-
-    @sync for lo in 1:chunk:ns
-        hi = min(lo + chunk - 1, ns)
-        Threads.@spawn begin
-            vb = Float64[]
-            wb = Float64[]
-            for s in lo:hi
-                x = view(X, s, :)
-                empty!(vb); empty!(wb)
-
-                for t in 1:T
-                    leaf = _find_leaf(fr.trees[t].node, x)
-                    id = get(fr.leaf_id_maps[t], objectid(leaf), 0)
-                    id == 0 && continue
-                    L = fr.leaf_indices[t][id]
-                    m = length(L)
-                    m == 0 && continue
-                    w = weighted ? 1.0 / (T * m) : 1.0
-                    @inbounds for i in L
-                        push!(vb, fr.y_train[i])
-                        push!(wb, w)
-                    end
-                end
-
-                if isempty(vb)
-                    @inbounds for j in 1:nq
-                        out[s, j] = NaN
-                    end
-                else
-                    @inbounds for (j, q) in enumerate(quantiles)
-                        out[s, j] = weighted_quantile(vb, wb, q; method=interpolation)
-                    end
-                end
-            end
+    if nchunks == 1
+        _predict_chunk!(out, nothing, 1, ns, fr, X, qs, interpolation, weighted)
+    else
+        chunk = cld(ns, nchunks)
+        @sync for lo in 1:chunk:ns
+            hi = min(lo + chunk - 1, ns)
+            Threads.@spawn _predict_chunk!(
+                out, nothing, lo, hi, fr, X, qs, interpolation, weighted,
+            )
         end
     end
 
     return out
 end
 
-# Table input (DataFrame, NamedTuple of columns, …): convert, then dispatch above.
+# Table input (DataFrame, NamedTuple of columns, …) or non-Real matrix: convert, then dispatch above.
 # Dispatch note: the `AbstractMatrix{<:Real}` method above is strictly more specific,
-# so matrices never reach this one.
+# so real matrices never reach this one.
 predict_quantiles(fr::QRFitResult, X; kwargs...) =
     predict_quantiles(fr, _matrix64(X); kwargs...)
 
 """
-    predict_median(fr::QRFitResult, X) -> Vector{Float64}
+    predict_median(fr::QRFitResult, X;
+                   interpolation=fr.interpolation,
+                   weighted=fr.weighted) -> Vector{Float64}
 
 Convenience wrapper that predicts only the median (`q = 0.5`) and returns a plain
 vector (one value per row of `X`). Equivalent to
-`predict_quantiles(fr, X; quantiles=[0.5])[:, 1]`. This is what the MLJ `predict`
-returns by default.
+`vec(predict_quantiles(fr, X; quantiles=(0.5,), interpolation, weighted))`. This is what
+MLJ `predict` returns by default.
 
 `X` accepts the same inputs as [`predict_quantiles`](@ref) — a real `AbstractMatrix`
 or a Tables.jl table.
@@ -126,9 +247,115 @@ or a Tables.jl table.
 result = QuantileRandomForests.fit!(model, X, y)
 ŷ = predict_median(result, Xtest)
 ```
-See also [`predict_quantiles`](@ref).
+See also [`predict_quantiles`](@ref), [`predict_mean`](@ref).
 """
-predict_median(fr::QRFitResult, X::AbstractMatrix{<:Real}) =
-    predict_quantiles(fr, X; quantiles=[0.5])[:, 1]
+function MMI.predict_median(
+    fr::QRFitResult,
+    X::AbstractMatrix{<:Real};
+    interpolation::Symbol = fr.interpolation,
+    weighted::Bool = fr.weighted,
+)
+    return vec(predict_quantiles(
+        fr, X; quantiles = (0.5,), interpolation = interpolation, weighted = weighted,
+    ))
+end
 
-predict_median(fr::QRFitResult, X) = predict_median(fr, _matrix64(X))
+MMI.predict_median(fr::QRFitResult, X; kwargs...) =
+    MMI.predict_median(fr, _matrix64(X); kwargs...)
+
+"""
+    predict_mean(fr::QRFitResult, X; weighted=fr.weighted) -> Vector{Float64}
+
+Predict the conditional mean `E[Y | X = x]` for each row of `X` using the precomputed
+leaf means stored in `fr`.
+
+When `weighted = true` (default), this computes the exact Meinshausen-weighted mean
+`(1 / T) * sum_t mean(leaf_t(x))` — identical to a standard random forest built on the
+same trees. When `weighted = false`, it computes the pooled average across all in-bag leaf
+members.
+
+Because `predict_mean` traverses each tree in `O(T * depth)` without gathering leaf
+indices or sorting, it is much faster than quantile prediction when only the conditional
+mean is needed.
+
+See also [`predict_mean_and_quantiles`](@ref), [`predict_quantiles`](@ref),
+[`predict_median`](@ref).
+"""
+function MMI.predict_mean(
+    fr::QRFitResult,
+    X::AbstractMatrix{<:Real};
+    weighted::Bool = fr.weighted,
+)
+    ns = _validate_predict_args(fr, X)
+    out = Vector{Float64}(undef, ns)
+    ns == 0 && return out
+
+    nchunks = max(1, min(Threads.nthreads(), ns))
+    if nchunks == 1
+        _predict_mean_chunk!(out, 1, ns, fr, X, weighted)
+    else
+        chunk = cld(ns, nchunks)
+        @sync for lo in 1:chunk:ns
+            hi = min(lo + chunk - 1, ns)
+            Threads.@spawn _predict_mean_chunk!(out, lo, hi, fr, X, weighted)
+        end
+    end
+    return out
+end
+
+MMI.predict_mean(fr::QRFitResult, X; kwargs...) =
+    MMI.predict_mean(fr, _matrix64(X); kwargs...)
+
+"""
+    predict_mean_and_quantiles(fr::QRFitResult, X;
+                               quantiles=fr.quantiles,
+                               interpolation=fr.interpolation,
+                               weighted=fr.weighted) -> (; mean, quantiles)
+
+Compute both the conditional mean (`Vector{Float64}`) and conditional quantiles
+(`Matrix{Float64}`) in a **single tree-traversal pass** over the forest.
+
+Returns a named tuple `(mean = ..., quantiles = ...)`, supporting both field access
+(`res.mean`, `res.quantiles`) and destructuring (`μ, qs = predict_mean_and_quantiles(...)`).
+Results match calling [`predict_mean`](@ref) and [`predict_quantiles`](@ref) separately.
+
+# Example
+```julia
+result = QuantileRandomForests.fit!(model, Xtrain, ytrain)
+μ, qs = predict_mean_and_quantiles(result, Xtest; quantiles=[0.05, 0.5, 0.95])
+```
+
+See also [`predict_mean`](@ref), [`predict_quantiles`](@ref), [`predict_median`](@ref).
+"""
+function predict_mean_and_quantiles(
+    fr::QRFitResult,
+    X::AbstractMatrix{<:Real};
+    quantiles = fr.quantiles,
+    interpolation::Symbol = fr.interpolation,
+    weighted::Bool = fr.weighted,
+)
+    ns = _validate_predict_args(fr, X)
+    qs = _validate_quantile_args(quantiles, interpolation)
+    nq = length(qs)
+    q_out = Matrix{Float64}(undef, ns, nq)
+    ns == 0 && return (mean = Float64[], quantiles = q_out)
+    nq == 0 && return (mean = MMI.predict_mean(fr, X; weighted = weighted), quantiles = q_out)
+
+    mean_out = Vector{Float64}(undef, ns)
+    nchunks = max(1, min(Threads.nthreads(), ns))
+    if nchunks == 1
+        _predict_chunk!(q_out, mean_out, 1, ns, fr, X, qs, interpolation, weighted)
+    else
+        chunk = cld(ns, nchunks)
+        @sync for lo in 1:chunk:ns
+            hi = min(lo + chunk - 1, ns)
+            Threads.@spawn _predict_chunk!(
+                q_out, mean_out, lo, hi, fr, X, qs, interpolation, weighted,
+            )
+        end
+    end
+    return (mean = mean_out, quantiles = q_out)
+end
+
+predict_mean_and_quantiles(fr::QRFitResult, X; kwargs...) =
+    predict_mean_and_quantiles(fr, _matrix64(X); kwargs...)

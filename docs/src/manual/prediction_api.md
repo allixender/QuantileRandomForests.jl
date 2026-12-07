@@ -4,19 +4,34 @@ CurrentModule = QuantileRandomForests
 
 # Prediction API
 
-There are three ways to get predictions, from highest to lowest level.
+From a single fitted forest you can query quantiles, the conditional mean, or both in a
+single tree-traversal pass:
 
 | Call | Returns | Use when |
 |------|---------|----------|
 | `predict(mach, Xnew)` | `Vector` — the **median** (or the single configured quantile) | Standard MLJ point-prediction workflow. |
-| `predict_quantiles(mach, Xnew; …)` | `Matrix{Float64}` `(n_samples, n_quantiles)` | Quantiles / intervals from a fitted machine. |
-| `predict_quantiles(fr, X; quantiles, interpolation, weighted)` | `Matrix{Float64}` | Same, without MLJ — from a standalone fit result. |
-| `predict_median(fr, X)` / `predict_median(mach, X)` | `Vector{Float64}` — the median | You want just the median. |
+| `predict_quantiles(fr_or_mach, X; quantiles, interpolation, weighted)` | `Matrix{Float64}` `(n_samples, n_quantiles)` | Quantiles / intervals. |
+| `predict_mean_and_quantiles(fr_or_mach, X; quantiles, interpolation, weighted)` | `(; mean, quantiles)` | Both conditional mean and quantiles in **one pass** over the trees. |
+| `predict_mean(fr_or_mach, X; weighted)` | `Vector{Float64}` — the conditional mean | Fast standard-RF mean without gathering or sorting. |
+| `predict_median(fr_or_mach, X; interpolation, weighted)` | `Vector{Float64}` — the median | You want just the median. |
 
-[`predict_quantiles`](@ref) and [`predict_median`](@ref) accept either a **fit result**
-(the value returned by the standalone `fit!`, or `mach.fitresult`) or, when MLJBase is
-loaded, the **machine** itself. The fit-result form keeps them usable without MLJ
-loaded.
+`predict_quantiles`, `predict_mean_and_quantiles`, `predict_mean`, and `predict_median`
+accept either a **fit result** (the value returned by standalone `fit!`, or
+`mach.fitresult`) or, when MLJBase is loaded, the **machine** itself. The fit-result
+form keeps them usable without MLJ loaded.
+
+## Single-pass mean + quantiles and fast conditional mean
+
+```julia
+μ, qs = predict_mean_and_quantiles(fr, X; quantiles=[0.05, 0.5, 0.95])
+μ_only = predict_mean(fr, X)
+```
+
+With `weighted = true` (default), `predict_mean` equals `(1 / T) * sum_t mean(leaf_t(x))`
+— the exact same conditional mean a standard `RandomForestRegressor` produces from the
+same trees — while avoiding leaf-index gathering and sorting altogether (`O(T * depth)`).
+With `MLJ`, you can also evaluate the conditional mean directly via
+`evaluate(model, X, y; resampling=CV(), operation=predict_mean, measure=rmse)`.
 
 ## Querying a fitted forest
 

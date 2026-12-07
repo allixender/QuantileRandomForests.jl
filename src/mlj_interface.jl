@@ -42,11 +42,17 @@ end
 
 function MMI.predict(::QuantileRandomForestRegressor, fitresult::QRFitResult, Xmatrix)
     if length(fitresult.quantiles) == 1
-        return predict_quantiles(fitresult, Xmatrix; quantiles=fitresult.quantiles)[:, 1]
+        return vec(predict_quantiles(fitresult, Xmatrix; quantiles=fitresult.quantiles))
     else
-        return predict_median(fitresult, Xmatrix)
+        return MMI.predict_median(fitresult, Xmatrix)
     end
 end
+
+MMI.predict_median(::QuantileRandomForestRegressor, fitresult::QRFitResult, Xmatrix) =
+    MMI.predict_median(fitresult, Xmatrix)
+
+MMI.predict_mean(::QuantileRandomForestRegressor, fitresult::QRFitResult, Xmatrix) =
+    MMI.predict_mean(fitresult, Xmatrix)
 
 # ---- feature importances ----
 
@@ -104,6 +110,10 @@ function MMI.clean!(model::QuantileRandomForestRegressor)
         model.n_trees = 100
         msg *= "n_trees must be ≥ 1; reset to 100. "
     end
+    if model.max_depth < -1
+        model.max_depth = -1
+        msg *= "max_depth must be ≥ -1; reset to -1. "
+    end
     if model.min_samples_leaf < 1
         model.min_samples_leaf = 5
         msg *= "min_samples_leaf must be ≥ 1; reset to 5. "
@@ -112,20 +122,25 @@ function MMI.clean!(model::QuantileRandomForestRegressor)
         model.min_samples_split = 2
         msg *= "min_samples_split must be ≥ 2; reset to 2. "
     end
-    if model.sampling_fraction <= 0.0
+    if model.n_subfeatures < -1
+        model.n_subfeatures = 0
+        msg *= "n_subfeatures must be ≥ -1; reset to 0. "
+    end
+    if !isfinite(model.sampling_fraction) || model.sampling_fraction <= 0.0
         model.sampling_fraction = 0.7
-        msg *= "sampling_fraction must be > 0; reset to 0.7. "
+        msg *= "sampling_fraction must be finite and > 0; reset to 0.7. "
     end
     if !(model.interpolation in INTERPOLATION_METHODS)
         model.interpolation = :linear
         msg *= "interpolation must be one of $(INTERPOLATION_METHODS); reset to :linear. "
     end
-    for q in model.quantiles
-        if q < 0.0 || q > 1.0
-            model.quantiles = [0.1, 0.5, 0.9]
-            msg *= "All quantiles must be in [0, 1]; reset to [0.1, 0.5, 0.9]. "
-            break
-        end
+    if isempty(model.quantiles) || any(q -> !isfinite(q) || q < 0.0 || q > 1.0, model.quantiles)
+        model.quantiles = [0.1, 0.5, 0.9]
+        msg *= "All quantiles must be non-empty, finite, and in [0, 1]; reset to [0.1, 0.5, 0.9]. "
+    end
+    if model.rng isa Int && model.rng < 0
+        model.rng = Random.default_rng()
+        msg *= "Integer rng seed must be ≥ 0; reset to Random.default_rng(). "
     end
     return msg
 end

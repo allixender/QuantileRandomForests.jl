@@ -22,9 +22,11 @@ regardless of thread count.
 
 - Leaves store **indices** into a single shared copy of `y_train`, not copies of the
   target values.
-- Prediction reuses one `(values, weights)` **buffer pair per task**, so there is no
-  per-sample heap allocation.
-- Each leaf lookup is one `objectid` hash plus a direct vector index.
+- Prediction copies each query row into an L1-contiguous buffer and reuses per-task
+  scratch buffers (`pairs`/`pbuf` for weighted, `vb` for pooling), avoiding per-sample
+  heap allocations after warmup.
+- Each tree is stored as a contiguous [`FlatTree`](@ref) routing array plus direct vector
+  indexing into `leaf_indices` (no `Dict` hashing or dynamic dispatch).
 
 !!! warning "Buffers belong to tasks, not to threads"
     An earlier version sized the prediction buffers `Threads.nthreads()` and indexed
@@ -42,18 +44,23 @@ features tried per split. `max_depth` and `min_samples_leaf` bound tree size; bo
 memory and time.
 
 Prediction cost per query is ``O(T \cdot (\text{depth} + \bar{m}))`` for the routing and
-gathering, plus a sort of the gathered values per quantile call. Larger
-`min_samples_leaf` means more values gathered per tree, so prediction gets *slower* as
-leaves get bigger — the opposite of what happens at fit time.
+gathering, plus a single in-place sort of the gathered values per query sample. Larger
+`min_samples_leaf` means more values gathered per tree, so quantile prediction gets
+*slower* as leaves get bigger — the opposite of what happens at fit time.
 
-Requesting many quantiles is cheap: the values are gathered once per sample and reused
-for every quantile in the call. Prefer one call with `quantiles=[0.05, 0.5, 0.95]` over
-three calls with one quantile each.
+By contrast, `predict_mean` uses precomputed `leaf_means` and runs in
+``O(T \cdot \text{depth})`` with zero leaf-index gathering and zero sorting, while
+`predict_mean_and_quantiles` computes both the mean and all requested quantiles in a
+single traversal pass.
+
+Requesting many quantiles is cheap: the values are gathered and sorted **once per sample**
+and reused across every quantile in the call. Prefer one call with
+`quantiles=[0.05, 0.5, 0.95]` over three calls with one quantile each.
 
 ## Practical notes
 
-- The pooling path (`weighted=false`) skips the weight bookkeeping and is somewhat
-  faster, at the cost of exactness under uneven leaf sizes. See
+- The pooling path (`weighted=false`) skips weight pairs and cumulative weight
+  normalization, making it faster when leaves are roughly uniform in size. See
   [Quantile estimation](@ref).
 - Under `evaluate` / `TunedModel`, the model's data front end converts the input table
   to a matrix **once** and serves each fold as a `view`, so no per-fold conversion is

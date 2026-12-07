@@ -13,11 +13,11 @@ All of these are keyword arguments to `QuantileRandomForestRegressor(; …)`.
 | `min_samples_leaf` | `Int` | `5` | Minimum samples per leaf. Larger ⇒ smoother quantiles; Meinshausen suggests 5–20. |
 | `min_samples_split` | `Int` | `2` | Minimum samples required to split a node. |
 | `n_subfeatures` | `Int` | `0` | Features considered per split. `0` = all, `-1` = `round(sqrt(n_features))`. |
-| `sampling_fraction` | `Float64` | `0.7` | Per-tree sample fraction. `< 1.0` ⇒ subsample **without** replacement; `≥ 1.0` ⇒ full bootstrap **with** replacement. |
-| `quantiles` | `Vector{Float64}` | `[0.1, 0.5, 0.9]` | Default quantiles at predict time (overridable per call). |
+| `sampling_fraction` | `Float64` | `0.7` | Per-tree sample fraction (`< 1.0` ⇒ subsample **without** replacement; `≥ 1.0` ⇒ full bootstrap **with** replacement; any `Real` accepted). |
+| `quantiles` | `Vector{Float64}` | `[0.1, 0.5, 0.9]` | Default quantiles at predict time (any real iterable accepted; overridable per call). |
 | `interpolation` | `Symbol` | `:linear` | Interpolation between leaf values: `:linear`, `:lower`, `:higher`, `:midpoint`, `:nearest`. |
 | `weighted` | `Bool` | `true` | `true` = Meinshausen-exact weighted quantiles; `false` = equal-weight pooling. |
-| `rng` | `Int` or `AbstractRNG` | `GLOBAL_RNG` | Random seed or RNG (for reproducibility). |
+| `rng` | `Int` or `AbstractRNG` | `default_rng()` | Random seed or RNG (for reproducibility). |
 
 ## Which ones matter
 
@@ -59,11 +59,14 @@ sane defaults with an explanatory message rather than throwing:
 | Check | On failure |
 |-------|------------|
 | `n_trees ≥ 1` | reset to `100` |
+| `max_depth ≥ -1` | reset to `-1` |
 | `min_samples_leaf ≥ 1` | reset to `5` |
 | `min_samples_split ≥ 2` | reset to `2` |
-| `sampling_fraction > 0` | reset to `0.7` |
+| `n_subfeatures ≥ -1` | reset to `0` |
+| `sampling_fraction` finite and `> 0` | reset to `0.7` |
 | `interpolation ∈ {:linear, :lower, :higher, :midpoint, :nearest}` | reset to `:linear` |
-| every `q ∈ [0, 1]` | reset to `[0.1, 0.5, 0.9]` |
+| `quantiles` non-empty, finite, and every `q ∈ [0, 1]` | reset to `[0.1, 0.5, 0.9]` |
+| integer `rng ≥ 0` | reset to `Random.default_rng()` |
 
 ```julia
 model = QuantileRandomForestRegressor(n_trees=0, interpolation=:bogus)

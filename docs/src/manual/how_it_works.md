@@ -28,8 +28,9 @@ For each tree ``t``:
 1. Draw a subsample of the training rows — *without* replacement if
    `sampling_fraction < 1`, otherwise a full bootstrap *with* replacement.
 2. Grow a CART regression tree (MSE splits) on that subsample via `DecisionTree.jl`.
-3. Assign integer IDs to the tree's leaves with a depth-first traversal.
-4. Route the in-bag draws — **with multiplicity** — through the tree, recording per
+3. Flatten each tree into contiguous arrays ([`FlatTree`](@ref)) assigning a 1-based
+   integer ID to each leaf.
+4. Route the in-bag draws — **with multiplicity** — through the flat tree, recording per
    leaf the *original* training indices that land there.
 
 Leaf membership is **in-bag**, matching the reference Python implementations
@@ -37,22 +38,29 @@ Leaf membership is **in-bag**, matching the reference Python implementations
 appears ``k`` times in its leaf's index list, which is what reproduces bootstrap-count
 weighting.
 
-The fit result is the trees, a per-tree `objectid(leaf) => leaf_id` map, a per-tree
-`leaf_id => indices` vector, and one shared copy of the training targets.
+The fit result stores the original `DecisionTree.Root` trees (for `fitted_params` and
+`feature_importances`), the flat routing trees, per-tree `leaf_id => indices` and
+`leaf_id => mean` vectors, and one shared copy of the training targets.
 
 ## Predict
 
-For each query ``x``: drop it down every tree to a leaf, gather that leaf's training
-targets with the weights described in [Quantile estimation](@ref), and compute the
-requested quantile(s) of the pooled weighted distribution. All requested quantiles come
-from the same gathered values, so asking for ten quantiles costs barely more than
-asking for one.
+For each query ``x``:
+
+- `predict_quantiles` drops ``x`` down every tree to a leaf, gathers that leaf's
+  training targets with the weights described in [Quantile estimation](@ref), and sorts
+  once per sample to compute all requested quantiles.
+- `predict_mean` routes ``x`` through the flat trees and averages the precomputed
+  `leaf_means` directly in ``O(T \cdot \text{depth})`` without gathering indices or
+  sorting.
+- `predict_mean_and_quantiles` accumulates the leaf-mean sum during the single quantile
+  traversal pass, returning `(mean = ..., quantiles = ...)` with virtually zero extra cost.
 
 ## Storage
 
 Leaves store **indices** into the shared `y_train`, never copies of the target values.
-Leaf resolution at predict time is a single `objectid` hash lookup followed by a direct
-vector index — one hash per (sample, tree) pair, then a cache-friendly gather.
+Each tree is flattened into contiguous arrays ([`FlatTree`](@ref)) for serialization-safe,
+cache-friendly routing without `Dict` or `objectid` lookups, followed by a direct vector
+index into `leaf_indices`.
 
 ## Limitations
 

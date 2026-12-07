@@ -1,3 +1,27 @@
+function _validate_model(model::QuantileRandomForestRegressor)
+    model.n_trees >= 1 || throw(ArgumentError(
+        "n_trees must be ≥ 1, got $(model.n_trees)"))
+    model.max_depth >= -1 || throw(ArgumentError(
+        "max_depth must be ≥ -1, got $(model.max_depth)"))
+    model.min_samples_leaf >= 1 || throw(ArgumentError(
+        "min_samples_leaf must be ≥ 1, got $(model.min_samples_leaf)"))
+    model.min_samples_split >= 2 || throw(ArgumentError(
+        "min_samples_split must be ≥ 2, got $(model.min_samples_split)"))
+    model.n_subfeatures >= -1 || throw(ArgumentError(
+        "n_subfeatures must be ≥ -1, got $(model.n_subfeatures)"))
+    (isfinite(model.sampling_fraction) && model.sampling_fraction > 0.0) ||
+        throw(ArgumentError(
+            "sampling_fraction must be finite and > 0, got $(model.sampling_fraction)"))
+    _check_interpolation(model.interpolation)
+    !isempty(model.quantiles) || throw(ArgumentError("quantiles must not be empty"))
+    for q in model.quantiles
+        _check_quantile(q)
+    end
+    (model.rng isa Int && model.rng < 0) && throw(ArgumentError(
+        "integer rng seed must be ≥ 0, got $(model.rng)"))
+    return nothing
+end
+
 """
     _fit_qrf(model, X, y) -> QRFitResult
 
@@ -11,39 +35,58 @@ feature matrix is made per fold. Only `y` is materialised (it is stored in the r
 """
 function _fit_qrf(model::QuantileRandomForestRegressor,
                   X::AbstractMatrix{<:Real}, y::AbstractVector{<:Real})
-    n = size(X, 1)
+    _validate_model(model)
+    n, p = size(X)
+    n >= 1 || throw(ArgumentError("X must have at least 1 row"))
+    p >= 1 || throw(ArgumentError("X must have at least 1 column (feature)"))
     length(y) == n || throw(DimensionMismatch(
         "X has $n rows but y has $(length(y)) elements"))
     # Materialise y once: DecisionTree needs floats, and the fit result stores it.
     # `convert` is a no-op when y is already a Vector{Float64}, so `copy` below keeps
     # the result owning its data without allocating twice for the SubArray case.
     yf = convert(Vector{Float64}, y)
+    all(isfinite, yf) || throw(ArgumentError(
+        "y must contain only finite values (no NaN or Inf)"))
     y_owned = yf === y ? copy(yf) : yf
+
+    # `DecisionTree.build_tree` rejects negative `n_subfeatures`, so resolve `-1` here.
+    n_subfeat = if model.n_subfeatures == -1
+        max(1, round(Int, sqrt(p)))
+    elseif model.n_subfeatures > p
+        throw(ArgumentError(
+            "n_subfeatures ($(model.n_subfeatures)) exceeds number of features ($p)"))
+    else
+        model.n_subfeatures
+    end
+
     base = model.rng isa AbstractRNG ? model.rng : Random.MersenneTwister(model.rng)
     # One independent RNG per tree — never share an RNG across threads.
     rngs = [Random.MersenneTwister(rand(base, UInt64)) for _ in 1:model.n_trees]
     n_sub = max(1, round(Int, model.sampling_fraction * n))
 
-    trees    = Vector{Any}(undef, model.n_trees)
-    id_maps  = Vector{Dict{UInt64,Int}}(undef, model.n_trees)
-    leaf_idx = Vector{Vector{Vector{Int}}}(undef, model.n_trees)
+    trees      = Vector{Any}(undef, model.n_trees)
+    flat_trees = Vector{FlatTree}(undef, model.n_trees)
+    leaf_idx   = Vector{Vector{Vector{Int}}}(undef, model.n_trees)
+    leaf_means = Vector{Vector{Float64}}(undef, model.n_trees)
 
     Threads.@threads for t in 1:model.n_trees
         b = model.sampling_fraction >= 1.0 ?
             rand(rngs[t], 1:n, n) :                                  # bootstrap w/ replacement
             StatsBase.sample(rngs[t], 1:n, n_sub; replace=false)     # subsample w/o replacement
 
-        tree, idm, lm = build_tree_and_map(
+        tree, ft, lm, lmeans = build_tree_and_map(
             X, yf, b,
             model.max_depth, model.min_samples_leaf, model.min_samples_split,
-            model.n_subfeatures, rngs[t],
+            n_subfeat, rngs[t],
         )
-        trees[t]    = tree
-        id_maps[t]  = idm
-        leaf_idx[t] = lm
+        trees[t]      = tree
+        flat_trees[t] = ft
+        leaf_idx[t]   = lm
+        leaf_means[t] = lmeans
     end
 
-    return QRFitResult(trees, id_maps, leaf_idx, y_owned,
+    typed_trees = [t for t in trees]
+    return QRFitResult(typed_trees, flat_trees, leaf_idx, leaf_means, y_owned, p,
                        copy(model.quantiles), model.interpolation, model.weighted)
 end
 

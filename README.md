@@ -14,8 +14,8 @@ values across all trees. From that distribution you can read off **any quantile*
 so a single fitted forest gives you point predictions *and* prediction intervals /
 uncertainty estimates.
 
-- Multi-threaded fitting and prediction (`Threads.@threads`).
-- Meinshausen-exact **weighted** quantiles (with an optional faster pooling mode).
+- Multi-threaded fitting (`Threads.@threads`) and prediction (`Threads.@spawn`).
+- Meinshausen-exact **weighted** quantiles (with a faster equal-weight pooling mode).
 - Five interpolation methods (`:linear`, `:lower`, `:higher`, `:midpoint`, `:nearest`).
 - Full MLJ integration: `machine`, `fit!`, `predict`, `evaluate`, `CV`, tuning,
   pipelines, and `ConformalPrediction.jl`.
@@ -48,7 +48,7 @@ Pkg.develop(path="path/to/QuantileRandomForests.jl")
 Dependencies (`DecisionTree`, `MLJModelInterface`, `StatsBase`, `Tables`, …) resolve
 automatically. Requires **Julia ≥ 1.10** and **DecisionTree.jl 0.12**.
 
-To can use the multi-threaded fit/predict, start Julia with more than one thread:
+To use the multi-threaded fit/predict, start Julia with more than one thread:
 
 ```bash
 julia -t auto          # or: JULIA_NUM_THREADS=4 julia
@@ -77,9 +77,10 @@ fit!(mach)
 
 ŷ = predict(mach, X)          # median (point prediction), length == nrows(X)
 
-# Arbitrary quantiles from the same fitted forest:
-qs = predict_quantiles(mach, X; quantiles=[0.05, 0.5, 0.95])
-# qs[:, 1] = 5th pct   qs[:, 2] = median   qs[:, 3] = 95th pct
+# Arbitrary quantiles — or conditional mean + quantiles in one pass — from the same forest:
+qs    = predict_quantiles(mach, X; quantiles=[0.05, 0.5, 0.95])
+μ, qs = predict_mean_and_quantiles(mach, X; quantiles=[0.05, 0.5, 0.95])
+# qs[:, 1] = 5th pct   qs[:, 2] = median   qs[:, 3] = 95th pct   μ = conditional mean
 
 feature_importances(mach)     # [:x1 => 0.62, :x3 => 0.11, …], descending
 ```
@@ -95,8 +96,10 @@ y = 2 .* X[:, 1] .+ 0.3 .* randn(500)
 model  = QuantileRandomForestRegressor(n_trees=100, rng=1)
 result = QuantileRandomForests.fit!(model, X, y)     # returns a QRFitResult
 
-qs = predict_quantiles(result, X; quantiles=[0.1, 0.5, 0.9])
-ŷ  = predict_median(result, X)
+qs    = predict_quantiles(result, X; quantiles=[0.1, 0.5, 0.9])
+μ, qs = predict_mean_and_quantiles(result, X; quantiles=[0.1, 0.5, 0.9])
+ŷ     = predict_median(result, X)
+μ_rf  = predict_mean(result, X)
 ```
 
 > `X` has **one sample per row**. Any real `AbstractMatrix` works, as does a Tables.jl
@@ -119,7 +122,7 @@ Set via keyword arguments to `QuantileRandomForestRegressor(; …)`.
 | `quantiles` | `Vector{Float64}` | `[0.1, 0.5, 0.9]` | Default quantiles at predict time (overridable per call). |
 | `interpolation` | `Symbol` | `:linear` | Interpolation between leaf values: `:linear`, `:lower`, `:higher`, `:midpoint`, `:nearest`. |
 | `weighted` | `Bool` | `true` | `true` = Meinshausen-exact weighted quantiles; `false` = equal-weight pooling. |
-| `rng` | `Int` or `AbstractRNG` | `GLOBAL_RNG` | Random seed or RNG (for reproducibility). |
+| `rng` | `Int` or `AbstractRNG` | `default_rng()` | Random seed or RNG (for reproducibility). |
 
 Hyperparameters are validated by MLJ's `clean!`: out-of-range values are reset to
 sane defaults with an explanatory message rather than erroring.
@@ -128,19 +131,21 @@ sane defaults with an explanatory message rather than erroring.
 
 ## Prediction API
 
-There are three ways to get predictions, from highest to lowest level:
+There are four ways to get predictions from a single fitted forest:
 
 | Call | Returns | Use when |
 |------|---------|----------|
 | `predict(mach, Xnew)` | `Vector` — the **median** (or the single configured quantile) | Standard MLJ point-prediction workflow. |
-| `predict_quantiles(mach, Xnew; …)` | `Matrix{Float64}` `(n_samples, n_quantiles)` | Quantiles / intervals from a fitted machine. |
-| `predict_quantiles(fr, X; quantiles, interpolation, weighted)` | `Matrix{Float64}` | Same, without MLJ — from a standalone fit result. |
-| `predict_median(fr, X)` / `predict_median(mach, X)` | `Vector{Float64}` — the median | You want just the median. |
+| `predict_quantiles(fr_or_mach, X; quantiles, interpolation, weighted)` | `Matrix{Float64}` `(n_samples, n_quantiles)` | Quantiles / intervals. |
+| `predict_mean_and_quantiles(fr_or_mach, X; quantiles, interpolation, weighted)` | `(; mean, quantiles)` | Both conditional mean and quantiles in **one pass** over the trees. |
+| `predict_mean(fr_or_mach, X; weighted)` | `Vector{Float64}` — the conditional mean | Fast standard-RF mean without gathering/sorting (`O(T * depth)`). |
+| `predict_median(fr_or_mach, X; interpolation, weighted)` | `Vector{Float64}` — the median | You want just the median. |
 
-`predict_quantiles` and `predict_median` accept either a **fit result** (the value
-returned by the standalone `fit!`, or `mach.fitresult`) or, when MLJBase is loaded, the
-**machine** itself. The fit-result form keeps them usable without MLJ loaded. Either way
-you can query any quantiles from a forest that was fitted once:
+`predict_quantiles`, `predict_mean_and_quantiles`, `predict_mean`, and `predict_median`
+accept either a **fit result** (the value returned by standalone `fit!`, or
+`mach.fitresult`) or, when MLJBase is loaded, the **machine** itself. The fit-result
+form keeps them usable without MLJ loaded. Either way you can query any quantiles (and
+the conditional mean) from a forest that was fitted once:
 
 ```julia
 qs   = predict_quantiles(fr, Xm)                          # uses the model's default quantiles

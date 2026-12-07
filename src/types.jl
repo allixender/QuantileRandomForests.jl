@@ -22,7 +22,7 @@ enabling prediction of arbitrary conditional quantiles at prediction time.
 - `weighted::Bool = true`: If `true`, use Meinshausen-exact weighted quantiles
   (sample `i` gets weight `(1/T) * sum_t 1(i in leaf_t) / |leaf_t|`). If `false`,
   pool leaf values with equal weight (correct only under uniform leaf sizes).
-- `rng::Union{Int,AbstractRNG} = Random.GLOBAL_RNG`: Random seed or RNG.
+- `rng::Union{Int,AbstractRNG} = Random.default_rng()`: Random seed or RNG.
 
 # MLJ usage
 ```julia
@@ -53,7 +53,8 @@ qs = predict_quantiles(mach.fitresult, X; quantiles=[0.1, 0.5, 0.9])   # same
 - `quantiles`, `interpolation`, and `weighted` can all be overridden per call in
   `predict_quantiles`, so a single fitted forest answers any quantile query.
 
-See also [`predict_quantiles`](@ref), [`predict_median`](@ref).
+See also [`predict_quantiles`](@ref), [`predict_median`](@ref), [`predict_mean`](@ref),
+[`predict_mean_and_quantiles`](@ref).
 """
 mutable struct QuantileRandomForestRegressor <: MMI.Deterministic
     n_trees::Int
@@ -74,33 +75,67 @@ function QuantileRandomForestRegressor(;
     min_samples_leaf::Int = 5,
     min_samples_split::Int = 2,
     n_subfeatures::Int = 0,
-    sampling_fraction::Float64 = 0.7,
-    quantiles::Vector{Float64} = [0.1, 0.5, 0.9],
+    sampling_fraction::Real = 0.7,
+    quantiles = [0.1, 0.5, 0.9],
     interpolation::Symbol = :linear,
     weighted::Bool = true,
-    rng::Union{Int,AbstractRNG} = Random.GLOBAL_RNG,
+    rng::Union{Int,AbstractRNG} = Random.default_rng(),
 )
     return QuantileRandomForestRegressor(
         n_trees, max_depth, min_samples_leaf, min_samples_split,
-        n_subfeatures, sampling_fraction, quantiles, interpolation, weighted, rng,
+        n_subfeatures, Float64(sampling_fraction), collect(Float64, quantiles),
+        interpolation, weighted, rng,
     )
 end
 
 """
-Fitted result: the trees, per-tree leaf maps, and the shared training targets.
+    FlatTree
 
-- `trees`: `Root{...}` objects from DecisionTree.jl (traverse via `tree.node`).
-- `leaf_id_maps[t]`: `objectid(leaf) => integer_leaf_id` for tree `t`.
+Contiguous, serialization-safe routing representation of a `DecisionTree.jl` regression
+tree for fast, allocation-free leaf lookup.
+
+- `featid[i] > 0`: internal split node on feature `featid[i]` against `threshold[i]`,
+  branching to `left[i]` (`x[f] < threshold[i]`) or `right[i]`.
+- `featid[i] == 0`: leaf node whose 1-based leaf index is `left[i]`.
+"""
+struct FlatTree
+    featid::Vector{Int32}
+    threshold::Vector{Float64}
+    left::Vector{Int32}
+    right::Vector{Int32}
+end
+
+"""
+Fitted result: the DecisionTree roots, flat routing trees, per-leaf training indices,
+and the shared training targets.
+
+- `trees`: `DecisionTree.Root` objects (used for `fitted_params` and `feature_importances`).
+- `flat_trees`: contiguous [`FlatTree`](@ref) routing structures (safe under serialization
+  and `deepcopy`).
 - `leaf_indices[t][leaf_id]`: original in-bag training indices (with multiplicity)
   that landed in that leaf.
+- `leaf_means[t][leaf_id]`: mean of `y_train` over `leaf_indices[t][leaf_id]` (`NaN` if
+  empty).
 - `y_train`: original training target values (indexed by the stored indices).
+- `n_features`: number of input features seen at fit time.
 """
-struct QRFitResult
-    trees::Vector{Any}
-    leaf_id_maps::Vector{Dict{UInt64,Int}}
+struct QRFitResult{R}
+    trees::Vector{R}
+    flat_trees::Vector{FlatTree}
     leaf_indices::Vector{Vector{Vector{Int}}}
+    leaf_means::Vector{Vector{Float64}}
     y_train::Vector{Float64}
+    n_features::Int
     quantiles::Vector{Float64}
     interpolation::Symbol
     weighted::Bool
+end
+
+function Base.show(io::IO, fr::QRFitResult)
+    print(io, "QRFitResult(n_trees=", length(fr.flat_trees),
+          ", n_train=", length(fr.y_train),
+          ", n_features=", fr.n_features,
+          ", quantiles=", fr.quantiles,
+          ", interpolation=:", fr.interpolation,
+          ", weighted=", fr.weighted, ")")
 end

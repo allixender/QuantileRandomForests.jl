@@ -30,6 +30,8 @@ QuantileRandomForests.QRFitResult
 
 ```@docs
 predict_quantiles
+predict_mean_and_quantiles
+predict_mean
 predict_median
 ```
 
@@ -48,6 +50,8 @@ The model implements the following `MLJModelInterface` methods; consult the
 |--------|----------------|
 | `fit` | Grows the forest; returns `(QRFitResult, nothing, report)`. |
 | `predict` | The **median**, or the single configured quantile. |
+| `predict_mean` | Fast conditional mean (`E[Y | X = x]`) via precomputed leaf means. |
+| `predict_median` | Median (`q = 0.5`), matching `predict` for multi-quantile models. |
 | `reformat` / `selectrows` | Data front end: table → `Matrix{Float64}` once, folds as views. |
 | `fitted_params` | `(trees, n_trees, n_train, quantiles)`. |
 | `feature_importances` | Impurity-based, `Symbol => Float64`, descending, sums to 1. |
@@ -64,8 +68,12 @@ Loading MLJBase — which `using MLJ` does — activates
 
 ```julia
 predict_quantiles(mach::Machine, Xnew; quantiles, interpolation, weighted)
-predict_median(mach::Machine, Xnew)
+predict_mean_and_quantiles(mach::Machine, Xnew; quantiles, interpolation, weighted)
+predict_mean(mach::Machine{QuantileRandomForestRegressor}, Xnew; weighted)
+predict_median(mach::Machine{QuantileRandomForestRegressor}, Xnew; interpolation, weighted)
 ```
 
-Both extract the `QRFitResult` from the fitted machine. Composite machines (pipelines,
-tuned models) do not expose one and raise an error naming the problem.
+All extract the `QRFitResult` from the fitted machine and validate table column names and
+order against `report(mach).features`. Composite machines (pipelines, tuned models) do
+not expose a `QRFitResult`, so `predict_quantiles` / `predict_mean_and_quantiles` raise
+an error naming the problem.

@@ -240,6 +240,11 @@ conclusions are about *this model*, not about that script.
 
 ## Open work
 
+See [`SPEC.md`](SPEC.md), [`PLAN.md`](PLAN.md), and [`IMPLEMENTATION_LOG.md`](IMPLEMENTATION_LOG.md)
+for the subsequent bug-fix, validation, and performance hardening pass (including replacing
+`objectid` leaf maps with `FlatTree` routing for serialization safety and sorting once per
+sample). Items remaining out of scope or needing explicit decisions:
+
 - **`OrderedFactor` inputs** — needs `MMI.int` routing in `_matrix64` before the scitype
   can honestly be claimed (G1).
 - **`:split` feature importance** — needs a `feature_importance::Symbol` hyperparameter
@@ -250,5 +255,4 @@ conclusions are about *this model*, not about that script.
   and compare coverage and quantile ordering (not exact values; the RNGs differ). Use
   `max_samples_leaf=None`, `weighted_quantile=True`, `aggregate_leaves_first=True` on
   the Python side to match this implementation's design.
-- **Registration** — would make `clean!`-vs-`@mlj_model` worth revisiting, and would need
-  the package moved to its own repository.
+- **Registration** — would make `clean!`-vs-`@mlj_model` worth revisiting.
