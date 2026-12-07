@@ -53,7 +53,7 @@ The model implements the following `MLJModelInterface` methods; consult the
 | `predict` | The **median**, or the single configured quantile. |
 | `predict_mean` | Fast conditional mean (`E[Y | X = x]`) via precomputed leaf means. |
 | `predict_median` | Median (`q = 0.5`), matching `predict` for multi-quantile models. |
-| `reformat` / `selectrows` | Data front end: table → `Matrix{Float64}` once, folds as views. |
+| `reformat` / `selectrows` | Data front end: table → `Matrix{Float64}` once, folds as views; the predict side carries column names so `predict` can check them. |
 | `fitted_params` | `(trees, n_trees, n_train, quantiles)`. |
 | `feature_importances` | Impurity-based, `Symbol => Float64`, descending, sums to 1. |
 | `clean!` | Resets out-of-range hyperparameters with a message (does not throw). |
@@ -74,7 +74,9 @@ predict_mean(mach::Machine{QuantileRandomForestRegressor}, Xnew; weighted)
 predict_median(mach::Machine{QuantileRandomForestRegressor}, Xnew; interpolation, weighted)
 ```
 
-All extract the `QRFitResult` from the fitted machine and validate table column names and
-order against `report(mach).features`. Composite machines (pipelines, tuned models) do
+All extract the `QRFitResult` from the fitted machine and delegate to the fit-result
+methods, which validate table column names and order against the names stored at fit
+time (`fr.feature_names`, also in `report(mach).features`). MLJ's own `predict(mach, X)`
+performs the same check through the data front end. Composite machines (pipelines, tuned models) do
 not expose a `QRFitResult`, so `predict_quantiles` / `predict_mean_and_quantiles` raise
 an error naming the problem.

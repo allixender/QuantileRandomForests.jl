@@ -64,7 +64,12 @@ index into `leaf_indices`.
 
 ## Limitations
 
-- **No missing values** — `DecisionTree.jl` does not handle them; impute or drop first.
+- **No missing or non-finite training values** — `DecisionTree.jl` does not handle
+  them; `missing`, `NaN` or `Inf` in `X` or `y` raise an `ArgumentError` at fit time.
+  Impute or drop first. At prediction time, rows with non-finite features yield `NaN`
+  (see [Prediction API](@ref)).
+- **Columns by name and order** — a forest fitted on a table only accepts prediction
+  tables with the same column names in the same order.
 - **Numeric inputs only** (`Continuous` / `Count`) — encode categoricals before
   fitting. `OrderedFactor` is not accepted, though the reference DecisionTree interface
   takes it.

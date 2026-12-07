@@ -428,6 +428,89 @@ MMI.predict(::_DummyDet, ::Symbol, Xd) = zeros(MLJBase.nrows(Xd))
         @test_throws ArgumentError QRF.fit!(m_def, X, y_nan)
     end
 
+    @testset "non-finite features: rejected at fit, NaN rows at predict" begin
+        m = QuantileRandomForestRegressor(n_trees=30, rng=21)
+
+        # Fit: NaN / Inf anywhere in X is rejected (matrix, table, MLJ machine)
+        Xn = copy(X); Xn[7, 2] = NaN
+        Xi = copy(X); Xi[3, 1] = -Inf
+        @test_throws ArgumentError QRF.fit!(m, Xn, y)
+        @test_throws ArgumentError QRF.fit!(m, Xi, y)
+        @test_throws ArgumentError QRF.fit!(m, (a = Xn[:, 1], b = Xn[:, 2], c = Xn[:, 3]), y)
+        err = try QRF.fit!(m, Xn, y); nothing catch e; e end
+        @test occursin("row 7, column 2", sprint(showerror, err))
+        mach_bad = MLJBase.machine(m, MLJBase.table(Xn), y)
+        @test_throws Exception MLJBase.fit!(mach_bad, verbosity=0)
+
+        # Predict: rows with non-finite features are NaN, other rows unaffected
+        fr = QRF.fit!(m, X, y)
+        Xq = X[1:6, :]
+        Xq_bad = copy(Xq); Xq_bad[2, 1] = NaN; Xq_bad[5, 3] = Inf
+        good = [1, 3, 4, 6]
+        for w in (true, false)
+            ref = predict_quantiles(fr, Xq; weighted=w)
+            got = predict_quantiles(fr, Xq_bad; weighted=w)
+            @test all(isnan, got[[2, 5], :])
+            @test got[good, :] == ref[good, :]
+
+            μ = predict_mean(fr, Xq_bad; weighted=w)
+            @test isnan(μ[2]) && isnan(μ[5])
+            @test μ[good] == predict_mean(fr, Xq; weighted=w)[good]
+
+            res = predict_mean_and_quantiles(fr, Xq_bad; weighted=w)
+            @test isequal(res.mean, μ)
+            @test isequal(res.quantiles, got)
+        end
+        @test isnan.(predict_median(fr, Xq_bad)) == [false, true, false, false, true, false]
+
+        # Through MLJ predict as well
+        mach = MLJBase.machine(m, MLJBase.table(X), y)
+        MLJBase.fit!(mach, verbosity=0)
+        ŷ = MLJBase.predict(mach, MLJBase.table(Xq_bad))
+        @test isnan(ŷ[2]) && isnan(ŷ[5]) && !any(isnan, ŷ[good])
+    end
+
+    @testset "feature names stored and checked on every table path" begin
+        m  = QuantileRandomForestRegressor(n_trees=20, rng=22)
+        Xt = (a = X[:, 1], b = X[:, 2], c = X[:, 3])
+        Xr = (b = X[:, 2], a = X[:, 1], c = X[:, 3])        # same columns, reordered
+        Xw = (a = X[:, 1], b = X[:, 2], d = X[:, 3])        # wrong name
+
+        # Standalone: table fit records names, matrix fit records none
+        fr_t = QRF.fit!(m, Xt, y)
+        fr_m = QRF.fit!(m, X, y)
+        @test fr_t.feature_names == [:a, :b, :c]
+        @test isempty(fr_m.feature_names)
+        for f in (predict_quantiles, predict_median, predict_mean, predict_mean_and_quantiles)
+            @test_throws ArgumentError f(fr_t, Xr)
+            @test_throws ArgumentError f(fr_t, Xw)
+            f(fr_t, Xt); f(fr_t, X)                      # matching table / plain matrix
+            f(fr_m, Xr)                                  # no names to check against
+        end
+        msg = try predict_quantiles(fr_t, Xr); "" catch e; sprint(showerror, e) end
+        @test occursin("different order", msg)
+
+        # MLJ: names land in the fit result; `predict(mach, ...)` now checks them too
+        mach = MLJBase.machine(m, Xt, y)
+        MLJBase.fit!(mach, verbosity=0)
+        @test mach.fitresult.feature_names == [:a, :b, :c]
+        @test_throws ArgumentError MLJBase.predict(mach, Xr)
+        @test_throws ArgumentError MLJBase.predict(mach, Xw)
+        @test MLJBase.predict(mach, Xt) == predict_median(mach, Xt)
+        @test MLJBase.predict(mach; rows=1:10) == predict_median(mach, Xt)[1:10]
+        @test MLJBase.predict_mean(mach, Xt) == predict_mean(fr_t, Xt)
+
+        # Resampling still works through the predict-side front end
+        e = MLJBase.evaluate(m, Xt, y; resampling=MLJBase.CV(nfolds=3, rng=1),
+                             measure=StatisticalMeasures.l2, verbosity=0)
+        @test isfinite(e.measurement[1])
+
+        # Names survive serialization; matrix-fitted machines still report importances
+        io = IOBuffer(); serialize(io, fr_t); seekstart(io)
+        @test deserialize(io).feature_names == [:a, :b, :c]
+        @test length(MLJBase.feature_importances(mach)) == 3
+    end
+
     @testset "extension error paths and QRFitResult show" begin
         model = QuantileRandomForestRegressor(n_trees=15, rng=1)
         mach_unfit = MLJBase.machine(model, X_tbl, y)

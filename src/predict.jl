@@ -14,6 +14,20 @@ function _validate_quantile_args(quantiles, interpolation::Symbol)
     return qs
 end
 
+@inline function _nan_row!(out::Matrix{Float64}, s::Int)
+    @inbounds for j in axes(out, 2)
+        out[s, j] = NaN
+    end
+    return nothing
+end
+
+# Table (or non-Real matrix) input: check column names against the training table, then
+# convert to `Matrix{Float64}`.
+function _prepare_X(fr::QRFitResult, X)
+    _check_feature_names(fr.feature_names, _feature_names(X))
+    return _matrix64(X)
+end
+
 function _predict_chunk!(
     out::Matrix{Float64},
     mean_out::Union{Nothing,Vector{Float64}},
@@ -37,8 +51,10 @@ function _predict_chunk!(
         pairs = Tuple{Float64,Float64}[]
         pbuf = Float64[]
         for s in lo:hi
-            @inbounds for j in 1:p
-                x_buf[j] = Float64(X[s, j])
+            if !_load_row!(x_buf, X, s)                 # non-finite feature -> NaN row
+                _nan_row!(out, s)
+                mean_out === nothing || (@inbounds mean_out[s] = NaN)
+                continue
             end
             empty!(pairs)
             msum = 0.0
@@ -65,8 +81,10 @@ function _predict_chunk!(
     else
         vb = Float64[]
         for s in lo:hi
-            @inbounds for j in 1:p
-                x_buf[j] = Float64(X[s, j])
+            if !_load_row!(x_buf, X, s)                 # non-finite feature -> NaN row
+                _nan_row!(out, s)
+                mean_out === nothing || (@inbounds mean_out[s] = NaN)
+                continue
             end
             empty!(vb)
             ysum = 0.0
@@ -107,8 +125,9 @@ function _predict_mean_chunk!(
 
     if weighted
         for s in lo:hi
-            @inbounds for j in 1:p
-                x_buf[j] = Float64(X[s, j])
+            if !_load_row!(x_buf, X, s)                 # non-finite feature -> NaN
+                @inbounds out[s] = NaN
+                continue
             end
             msum = 0.0
             n_nonempty = 0
@@ -124,8 +143,9 @@ function _predict_mean_chunk!(
     else
         leaf_indices = fr.leaf_indices
         for s in lo:hi
-            @inbounds for j in 1:p
-                x_buf[j] = Float64(X[s, j])
+            if !_load_row!(x_buf, X, s)                 # non-finite feature -> NaN
+                @inbounds out[s] = NaN
+                continue
             end
             ysum = 0.0
             ntotal = 0
@@ -174,8 +194,13 @@ fitted machine.
   (faster, skipping weight bookkeeping, but only equal to the exact result when leaf
   sizes are uniform).
 
-A sample that reaches a leaf with no in-bag training members in *every* tree yields
-`NaN` for that row (rare; typically only with tiny forests or extreme subsampling).
+# Input checks and `NaN` rows
+- If `fr` was fitted on a table, a table `X` must have the same column names in the same
+  order, otherwise an `ArgumentError` is thrown (a plain matrix is taken as-is).
+- A row with any non-finite feature (`NaN`, `Inf`, e.g. raster nodata) yields `NaN` for
+  every quantile of that row. Other rows are unaffected.
+- A sample that reaches a leaf with no in-bag training members in *every* tree also
+  yields `NaN` (rare; typically only with tiny forests or extreme subsampling).
 
 # Example — prediction intervals
 ```julia
@@ -223,11 +248,12 @@ function predict_quantiles(
     return out
 end
 
-# Table input (DataFrame, NamedTuple of columns, …) or non-Real matrix: convert, then dispatch above.
+# Table input (DataFrame, NamedTuple of columns, …) or non-Real matrix: check column names
+# against the training table, convert, then dispatch above.
 # Dispatch note: the `AbstractMatrix{<:Real}` method above is strictly more specific,
 # so real matrices never reach this one.
 predict_quantiles(fr::QRFitResult, X; kwargs...) =
-    predict_quantiles(fr, _matrix64(X); kwargs...)
+    predict_quantiles(fr, _prepare_X(fr, X); kwargs...)
 
 """
     predict_median(fr::QRFitResult, X;
@@ -261,7 +287,7 @@ function MMI.predict_median(
 end
 
 MMI.predict_median(fr::QRFitResult, X; kwargs...) =
-    MMI.predict_median(fr, _matrix64(X); kwargs...)
+    MMI.predict_median(fr, _prepare_X(fr, X); kwargs...)
 
 """
     predict_mean(fr::QRFitResult, X; weighted=fr.weighted) -> Vector{Float64}
@@ -277,6 +303,9 @@ members.
 Because `predict_mean` traverses each tree in `O(T * depth)` without gathering leaf
 indices or sorting, it is much faster than quantile prediction when only the conditional
 mean is needed.
+
+Input checks match [`predict_quantiles`](@ref): table columns must match the training
+table, and rows with any non-finite feature yield `NaN`.
 
 See also [`predict_mean_and_quantiles`](@ref), [`predict_quantiles`](@ref),
 [`predict_median`](@ref).
@@ -304,7 +333,7 @@ function MMI.predict_mean(
 end
 
 MMI.predict_mean(fr::QRFitResult, X; kwargs...) =
-    MMI.predict_mean(fr, _matrix64(X); kwargs...)
+    MMI.predict_mean(fr, _prepare_X(fr, X); kwargs...)
 
 """
     predict_mean_and_quantiles(fr::QRFitResult, X;
@@ -317,7 +346,8 @@ Compute both the conditional mean (`Vector{Float64}`) and conditional quantiles
 
 Returns a named tuple `(mean = ..., quantiles = ...)`, supporting both field access
 (`res.mean`, `res.quantiles`) and destructuring (`μ, qs = predict_mean_and_quantiles(...)`).
-Results match calling [`predict_mean`](@ref) and [`predict_quantiles`](@ref) separately.
+Results match calling [`predict_mean`](@ref) and [`predict_quantiles`](@ref) separately,
+including the input checks and `NaN` rows for non-finite features.
 
 # Example
 ```julia
@@ -358,4 +388,4 @@ function predict_mean_and_quantiles(
 end
 
 predict_mean_and_quantiles(fr::QRFitResult, X; kwargs...) =
-    predict_mean_and_quantiles(fr, _matrix64(X); kwargs...)
+    predict_mean_and_quantiles(fr, _prepare_X(fr, X); kwargs...)

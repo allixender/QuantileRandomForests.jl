@@ -23,7 +23,7 @@ function _validate_model(model::QuantileRandomForestRegressor)
 end
 
 """
-    _fit_qrf(model, X, y) -> QRFitResult
+    _fit_qrf(model, X, y; feature_names=Symbol[]) -> QRFitResult
 
 Pure fitting logic (no model mutation) — safe for both MLJ and standalone use.
 Trees are grown in parallel with `Threads.@threads`; each tree gets an independent
@@ -32,15 +32,27 @@ RNG for thread safety.
 `X` may be any `AbstractMatrix` of reals and `y` any real `AbstractVector` — including
 the `SubArray`s produced by `MMI.selectrows` during resampling, so no copy of the
 feature matrix is made per fold. Only `y` is materialised (it is stored in the result).
+
+`feature_names` (the training table's column names, if any) is stored in the result so
+prediction tables can be checked against it.
 """
 function _fit_qrf(model::QuantileRandomForestRegressor,
-                  X::AbstractMatrix{<:Real}, y::AbstractVector{<:Real})
+                  X::AbstractMatrix{<:Real}, y::AbstractVector{<:Real};
+                  feature_names::AbstractVector{Symbol} = Symbol[])
     _validate_model(model)
     n, p = size(X)
     n >= 1 || throw(ArgumentError("X must have at least 1 row"))
     p >= 1 || throw(ArgumentError("X must have at least 1 column (feature)"))
     length(y) == n || throw(DimensionMismatch(
         "X has $n rows but y has $(length(y)) elements"))
+    (isempty(feature_names) || length(feature_names) == p) || throw(DimensionMismatch(
+        "got $(length(feature_names)) feature names for $p feature columns"))
+    # DecisionTree.jl does not handle NaN (comparisons are always false, so such samples
+    # all fall to the right branch); reject non-finite features rather than fit garbage.
+    bad = findfirst(x -> !isfinite(x), X)
+    bad === nothing || throw(ArgumentError(
+        "X must contain only finite values (no NaN or Inf), found $(X[bad]) at " *
+        "row $(bad[1]), column $(bad[2]). Impute or drop non-finite values first."))
     # Materialise y once: DecisionTree needs floats, and the fit result stores it.
     # `convert` is a no-op when y is already a Vector{Float64}, so `copy` below keeps
     # the result owning its data without allocating twice for the SubArray case.
@@ -87,6 +99,7 @@ function _fit_qrf(model::QuantileRandomForestRegressor,
 
     typed_trees = [t for t in trees]
     return QRFitResult(typed_trees, flat_trees, leaf_idx, leaf_means, y_owned, p,
+                       collect(Symbol, feature_names),
                        copy(model.quantiles), model.interpolation, model.weighted)
 end
 
@@ -97,6 +110,11 @@ Standalone (non-MLJ) fit. `X` is a feature matrix with **one sample per row** �
 `AbstractMatrix` of reals, or a Tables.jl table (e.g. a `DataFrame`), which is
 converted to `Matrix{Float64}`. `y` is the target vector.
 
+Features and targets must be finite: `missing`, `NaN` and `Inf` raise an
+`ArgumentError`. When `X` is a table its column names are stored in the result, and
+tables passed to the prediction functions later must have the same columns in the same
+order.
+
 ```julia
 result = QuantileRandomForests.fit!(model, X, y)
 qs     = predict_quantiles(result, Xtest; quantiles=[0.1, 0.5, 0.9])
@@ -106,4 +124,4 @@ fit!(model::QuantileRandomForestRegressor, X::AbstractMatrix{<:Real},
      y::AbstractVector{<:Real}) = _fit_qrf(model, X, y)
 
 fit!(model::QuantileRandomForestRegressor, X, y::AbstractVector{<:Real}) =
-    _fit_qrf(model, _matrix64(X), y)
+    _fit_qrf(model, _matrix64(X), y; feature_names = _feature_names(X))

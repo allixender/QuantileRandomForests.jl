@@ -156,6 +156,12 @@ qlin = predict_quantiles(fr, Xm; interpolation=:nearest)  # a different interpol
 `X` may be a real `AbstractMatrix` or a Tables.jl table — no manual
 `Float64.(MLJ.matrix(X))` conversion is needed.
 
+**Input checks.** Training features and targets must be finite (`missing`, `NaN`, `Inf`
+raise an `ArgumentError`). At prediction time, a row with a non-finite feature (e.g.
+raster nodata) predicts `NaN` instead of a silently mis-routed value. A forest fitted on
+a table stores its column names, and every prediction path — including MLJ
+`predict(mach, X)` — rejects tables whose columns differ in name or order.
+
 ---
 
 ## Documentation
@@ -175,7 +181,7 @@ It covers:
 | | |
 |---|---|
 | **Manual** | Hyperparameters · Prediction API · Quantile estimation (weighted vs. pooling, interpolation) · How it works · Performance and threading |
-| **Examples** | Getting started · Prediction intervals (coverage, width, heteroscedastic noise, pinball loss) · Quantile options · MLJ workflows (evaluation, tuning, importances, pipelines, serialization) |
+| **Examples** | Getting started · Prediction intervals (coverage, width, heteroscedastic noise, pinball loss) · Quantile options · MLJ workflows (evaluation, tuning, importances, pipelines, serialization) · Shapley values with ShapML (explaining the median, an upper quantile and the interval width) |
 | **API reference** | Every exported function, plus the MLJ interface methods |
 
 Design rationale, the MLJ interface-hardening record, implementation pitfalls and open

@@ -8,24 +8,49 @@
 # construction); `selectrows` then serves each resampling fold as a cheap `view`.
 # Without these, `evaluate`/`TunedModel` would row-subset the table and rebuild a
 # matrix on every fold. The trailing `features` element carries column names through
-# to `report`, where `feature_importances` picks them up.
+# to the fit result (and `report`, where `feature_importances` picks them up).
+#
+# Predict side: MLJBase passes only the *first* element of `reformat(model, Xnew)` to
+# `predict`, so the column names travel inside a single `_NamedFeatures` wrapper. That
+# lets `predict(mach, Xnew)` check them against the training table instead of silently
+# using reordered columns.
+
+"""Prediction-side front-end data: the feature matrix plus the table's column names."""
+struct _NamedFeatures{M<:AbstractMatrix{<:Real}}
+    X::M
+    names::Vector{Symbol}
+end
 
 MMI.reformat(::QuantileRandomForestRegressor, X, y) =
-    (_matrix64(X), float(y), _columnnames(X))
+    (_matrix64(X), float(y), _feature_names(X))
 
-MMI.selectrows(::QuantileRandomForestRegressor, I, Xmatrix, y, meta...) =
-    (view(Xmatrix, I, :), view(y, I), meta...)
+MMI.selectrows(::QuantileRandomForestRegressor, I, Xmatrix,
+               y::AbstractVector{<:Real}, features::AbstractVector{Symbol}) =
+    (view(Xmatrix, I, :), view(y, I), features)
 
-MMI.reformat(::QuantileRandomForestRegressor, X) = (_matrix64(X),)
+MMI.reformat(::QuantileRandomForestRegressor, X) =
+    (_NamedFeatures(_matrix64(X), _feature_names(X)),)
 
-MMI.selectrows(::QuantileRandomForestRegressor, I, Xmatrix) = (view(Xmatrix, I, :),)
+MMI.selectrows(::QuantileRandomForestRegressor, I, nf::_NamedFeatures) =
+    (_NamedFeatures(view(nf.X, I, :), nf.names),)
+
+# `predict(mach; rows=...)` with cached data selects rows of the *training* matrix.
+MMI.selectrows(::QuantileRandomForestRegressor, I, Xmatrix::AbstractMatrix) =
+    (view(Xmatrix, I, :),)
+
+# Unwrap for prediction, checking names against the training table on the way.
+_unwrap_features(fr::QRFitResult, X::AbstractMatrix) = X
+function _unwrap_features(fr::QRFitResult, nf::_NamedFeatures)
+    _check_feature_names(fr.feature_names, nf.names)
+    return nf.X
+end
 
 # ---- fit ----
 # Receives the reformatted `(Xmatrix, y, features)` — never the raw table.
 
 function MMI.fit(model::QuantileRandomForestRegressor, verbosity::Int,
                  Xmatrix, y, features)
-    fitresult = _fit_qrf(model, Xmatrix, y)
+    fitresult = _fit_qrf(model, Xmatrix, y; feature_names = features)
     report = (
         features   = features,
         n_trees    = model.n_trees,
@@ -39,8 +64,10 @@ end
 # ---- predict ----
 # Returns the MEDIAN by default (drop-in for RandomForestRegressor). If the model
 # was configured with a single quantile, return that quantile instead.
+# `Xdata` is the front-end output: a `_NamedFeatures` (names checked) or a plain matrix.
 
-function MMI.predict(::QuantileRandomForestRegressor, fitresult::QRFitResult, Xmatrix)
+function MMI.predict(::QuantileRandomForestRegressor, fitresult::QRFitResult, Xdata)
+    Xmatrix = _unwrap_features(fitresult, Xdata)
     if length(fitresult.quantiles) == 1
         return vec(predict_quantiles(fitresult, Xmatrix; quantiles=fitresult.quantiles))
     else
@@ -48,11 +75,11 @@ function MMI.predict(::QuantileRandomForestRegressor, fitresult::QRFitResult, Xm
     end
 end
 
-MMI.predict_median(::QuantileRandomForestRegressor, fitresult::QRFitResult, Xmatrix) =
-    MMI.predict_median(fitresult, Xmatrix)
+MMI.predict_median(::QuantileRandomForestRegressor, fitresult::QRFitResult, Xdata) =
+    MMI.predict_median(fitresult, _unwrap_features(fitresult, Xdata))
 
-MMI.predict_mean(::QuantileRandomForestRegressor, fitresult::QRFitResult, Xmatrix) =
-    MMI.predict_mean(fitresult, Xmatrix)
+MMI.predict_mean(::QuantileRandomForestRegressor, fitresult::QRFitResult, Xdata) =
+    MMI.predict_mean(fitresult, _unwrap_features(fitresult, Xdata))
 
 # ---- feature importances ----
 
@@ -84,7 +111,8 @@ MMI.reports_feature_importances(::Type{<:QuantileRandomForestRegressor}) = true
 
 function MMI.feature_importances(::QuantileRandomForestRegressor,
                                  fitresult::QRFitResult, report)
-    features = report.features
+    features = isempty(report.features) ?
+        [Symbol("x", j) for j in 1:fitresult.n_features] : report.features
     fi = _impurity_importances(fitresult.trees, length(features))
     pairs = Pair.(features, fi)
     sort!(pairs, by = p -> -last(p))     # descending, as MLJDecisionTreeInterface does

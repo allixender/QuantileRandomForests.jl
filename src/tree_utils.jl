@@ -44,6 +44,36 @@ function _columnnames(X, ::Val{false})
     return Tables.columnnames(first(rows))
 end
 
+# Feature names of the input, or `Symbol[]` when there are none to check (plain
+# matrices, non-tables, row tables without rows).
+_feature_names(::AbstractMatrix) = Symbol[]
+_feature_names(X) = Tables.istable(X) ? _columnnames(X) : Symbol[]
+
+# Throw if a prediction table's columns differ from the training columns. Skipped when
+# either side carries no names (fitted on / predicting with a plain matrix).
+function _check_feature_names(expected::AbstractVector{Symbol}, got::AbstractVector{Symbol})
+    (isempty(expected) || isempty(got) || got == expected) && return nothing
+    if length(got) == length(expected) && Set(got) == Set(expected)
+        throw(ArgumentError(
+            "input table columns are in a different order than during training: " *
+            "expected $(expected), got $(got)"))
+    end
+    throw(ArgumentError(
+        "input table columns do not match training features: " *
+        "expected $(expected), got $(got)"))
+end
+
+# Copy row `s` of `X` into `x_buf`; return `false` if any feature is non-finite.
+@inline function _load_row!(x_buf::Vector{Float64}, X::AbstractMatrix, s::Int)
+    ok = true
+    @inbounds for j in eachindex(x_buf)
+        v = Float64(X[s, j])
+        x_buf[j] = v
+        ok &= isfinite(v)
+    end
+    return ok
+end
+
 # ---- flat tree conversion & traversal -----------------------------------------
 
 function _flatten_node!(

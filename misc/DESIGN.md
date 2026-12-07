@@ -217,6 +217,13 @@ Recorded because each one cost time, and each is easy to reintroduce.
    Fixed 2026-07-28.
 6. **Empty leaf at predict** (query lands where no in-bag sample did): skip that tree; if
    a row ends up with no values at all, emit `NaN`.
+6b. **Non-finite features**: `NaN < t` is always `false`, so a `NaN` feature takes the
+   right branch of every split. Reject non-finite `X` at fit; at predict, emit a `NaN`
+   row instead of routing (checked while copying the row into the per-task buffer).
+6c. **MLJBase passes only `reformat(model, Xnew)[1]` to `predict`.** A second element in
+   the predict-side front-end tuple is silently dropped, so column names travel inside a
+   single `_NamedFeatures(matrix, names)` wrapper. Keep a plain-matrix `selectrows` too:
+   `predict(mach; rows=...)` with cached data selects rows of the *training* matrix.
 7. **`sampling_fraction ≥ 1.0`** ⇒ bootstrap *with* replacement; `< 1.0` ⇒ subsample
    *without* replacement.
 8. Always operate in the local project environment (`julia --project=.`).

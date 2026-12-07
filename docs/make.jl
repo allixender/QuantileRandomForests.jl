@@ -20,6 +20,7 @@ const EXAMPLES = [
     "prediction_intervals.jl",
     "quantile_options.jl",
     "mlj_workflows.jl",
+    "shapley_values.jl",
 ]
 
 for file in EXAMPLES
@@ -74,6 +75,7 @@ makedocs(
             "Prediction intervals" => "examples/prediction_intervals.md",
             "Quantile options"     => "examples/quantile_options.md",
             "MLJ workflows"        => "examples/mlj_workflows.md",
+            "Shapley values (ShapML)" => "examples/shapley_values.md",
         ],
         "API reference" => "api.md",
         "Design notes"  => "design.md",

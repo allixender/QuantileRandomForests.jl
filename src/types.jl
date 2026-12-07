@@ -49,7 +49,13 @@ qs = predict_quantiles(mach.fitresult, X; quantiles=[0.1, 0.5, 0.9])   # same
 - Inputs must be numeric (`Continuous` or `Count`). Encode categoricals first
   (e.g. one-hot); `OrderedFactor` is not accepted.
 - `feature_importances(mach)` reports impurity-based importances, descending.
-- Missing values are not supported by the underlying `DecisionTree.jl`.
+- Missing values are not supported by the underlying `DecisionTree.jl`, and training
+  features must be finite (`NaN`/`Inf` raise an `ArgumentError` at fit time). At
+  prediction time, a row with any non-finite feature yields `NaN` outputs for that row
+  (e.g. raster nodata), never a silently routed value.
+- When fitted on a table, the column names are stored and every table passed to a
+  prediction function (including MLJ `predict`) must have the same columns in the same
+  order; a mismatch raises an `ArgumentError`.
 - `quantiles`, `interpolation`, and `weighted` can all be overridden per call in
   `predict_quantiles`, so a single fitted forest answers any quantile query.
 
@@ -118,6 +124,8 @@ and the shared training targets.
   empty).
 - `y_train`: original training target values (indexed by the stored indices).
 - `n_features`: number of input features seen at fit time.
+- `feature_names`: column names of the training table, in order (empty when fitted on a
+  plain matrix). Tables passed at prediction time are checked against them.
 """
 struct QRFitResult{R}
     trees::Vector{R}
@@ -126,6 +134,7 @@ struct QRFitResult{R}
     leaf_means::Vector{Vector{Float64}}
     y_train::Vector{Float64}
     n_features::Int
+    feature_names::Vector{Symbol}
     quantiles::Vector{Float64}
     interpolation::Symbol
     weighted::Bool

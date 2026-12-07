@@ -14,13 +14,13 @@ predict_quantiles(mach, Xnew; quantiles=[0.05, 0.5, 0.95])
 ```
 
 `predict` on the machine still returns the median — this is additive and does not
-change the model's `Deterministic` contract.
+change the model's `Deterministic` contract. Table column names are checked against the
+training table by the core methods these delegate to (names stored in the fit result).
 """
 module QuantileRandomForestsMLJBaseExt
 
 using QuantileRandomForests
 using MLJBase
-using Tables
 
 using QuantileRandomForests: QRFitResult
 
@@ -38,28 +38,6 @@ function _qrf_fitresult(mach::MLJBase.Machine)
     return fr
 end
 
-function _check_table_columns(mach::MLJBase.Machine, Xnew)
-    Xnew isa AbstractMatrix && return nothing
-    Tables.istable(Xnew) || return nothing
-    isdefined(mach, :report) || return nothing
-    rep = MLJBase.report(mach)
-    (rep !== nothing && hasproperty(rep, :features)) || return nothing
-    expected = collect(Symbol, rep.features)
-    got = QuantileRandomForests._columnnames(Xnew)
-    if got != expected
-        if length(got) == length(expected) && Set(got) == Set(expected)
-            throw(ArgumentError(
-                "input table columns are in a different order than during training: " *
-                "expected $(expected), got $(got)"))
-        else
-            throw(ArgumentError(
-                "input table columns do not match training features: " *
-                "expected $(expected), got $(got)"))
-        end
-    end
-    return nothing
-end
-
 """
     predict_quantiles(mach::Machine, Xnew; quantiles, interpolation, weighted)
 
@@ -69,7 +47,6 @@ matrix). Returns an `(n_samples, n_quantiles)` matrix. See
 """
 function QuantileRandomForests.predict_quantiles(mach::MLJBase.Machine, Xnew; kwargs...)
     fr = _qrf_fitresult(mach)
-    _check_table_columns(mach, Xnew)
     return QuantileRandomForests.predict_quantiles(fr, Xnew; kwargs...)
 end
 
@@ -86,7 +63,6 @@ function QuantileRandomForests.predict_mean_and_quantiles(
     kwargs...,
 )
     fr = _qrf_fitresult(mach)
-    _check_table_columns(mach, Xnew)
     return QuantileRandomForests.predict_mean_and_quantiles(fr, Xnew; kwargs...)
 end
 
@@ -103,7 +79,6 @@ function QuantileRandomForests.MMI.predict_median(
     kwargs...,
 )
     fr = _qrf_fitresult(mach)
-    _check_table_columns(mach, Xnew)
     return QuantileRandomForests.MMI.predict_median(fr, Xnew; kwargs...)
 end
 
@@ -125,7 +100,6 @@ function QuantileRandomForests.MMI.predict_mean(
     kwargs...,
 )
     fr = _qrf_fitresult(mach)
-    _check_table_columns(mach, Xnew)
     return QuantileRandomForests.MMI.predict_mean(fr, Xnew; kwargs...)
 end
 

@@ -58,6 +58,26 @@ Column types must be numeric (`Continuous` or `Count`). Integer columns are fine
 matters because that is exactly what a one-hot encoder produces. `OrderedFactor` and
 other categorical scitypes are **not** accepted; encode them first.
 
+### Column names are checked
+
+When the forest was fitted on a **table**, the column names are stored in the fit result
+(`fr.feature_names`). Every prediction path that receives a table checks them — MLJ
+`predict(mach, X)`, `predict_quantiles`, `predict_mean`, `predict_median` and
+`predict_mean_and_quantiles`, whether called with the machine or the fit result:
+
+```julia
+mach = machine(model, (a = xa, b = xb), y); fit!(mach)
+
+predict(mach, (a = xa2, b = xb2))   # ✓ same columns, same order
+predict(mach, (b = xb2, a = xa2))   # ArgumentError: columns in a different order
+predict(mach, (a = xa2, c = xc2))   # ArgumentError: columns do not match
+```
+
+A reordered table would otherwise be converted column by column and give silently
+wrong predictions. Select the columns in the training order (e.g.
+`select(df, [:a, :b])`) before predicting. A plain matrix is taken as-is: the check is
+skipped when either side has no names (fitted on a matrix, or predicting with one).
+
 ## Machines vs. fit results
 
 ```julia
@@ -90,8 +110,19 @@ QuantileRandomForests.fit!
 `QuantileRandomForests.fit!` is deliberately **not exported**: the name would collide
 with MLJ's `fit!` for machines. Always call it qualified.
 
-## NaN rows
+## Non-finite inputs and NaN rows
 
-If a query sample lands in a leaf with no in-bag training members in *every* tree, its
-quantiles are `NaN`. This is rare and essentially only happens with tiny forests or
-extreme subsampling; if you see it, raise `sampling_fraction` or `n_trees`.
+- **At fit time**, features and targets must be finite. `missing`, `NaN` or `Inf`
+  anywhere in `X` or `y` raises an `ArgumentError` naming the first offending row and
+  column. Impute or drop such rows first: DecisionTree.jl cannot split on `NaN` (every
+  comparison is `false`), so fitting on it would silently produce a distorted forest.
+- **At prediction time**, a row with any non-finite feature (`NaN`, `Inf`, e.g. raster
+  nodata) yields `NaN` for every output of that row: all quantiles, the mean and the
+  median. Other rows are unaffected, so a whole raster can be predicted in one call and
+  nodata stays nodata. (Without this, a `NaN` feature would always take the right branch
+  of every split and return a confident but meaningless value.) `missing` is still an
+  error, because the table cannot be converted to a `Float64` matrix.
+- **Empty leaves**: if a query sample lands in a leaf with no in-bag training members in
+  *every* tree, its quantiles are `NaN` too. This is rare and essentially only happens
+  with tiny forests or extreme subsampling; if you see it, raise `sampling_fraction` or
+  `n_trees`.

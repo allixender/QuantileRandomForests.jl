@@ -85,6 +85,7 @@ qs     = predict_quantiles(result, X; quantiles=[0.1, 0.5, 0.9])
 | [Getting started](@ref) | Worked example: standalone and MLJ side by side. |
 | [Prediction intervals](@ref) | Coverage, width, heteroscedastic noise, pinball loss. |
 | [MLJ workflows](@ref) | Evaluation, tuning, importances, pipelines, serialization. |
+| [Shapley values with ShapML](@ref) | Explaining the median, an upper quantile, and the interval width. |
 | [API reference](@ref) | Docstrings for everything exported. |
 | [Design notes](@ref) | Why the MLJ interface looks the way it does. |
 
