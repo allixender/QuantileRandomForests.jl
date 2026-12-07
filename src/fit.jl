@@ -98,8 +98,11 @@ function _fit_qrf(model::QuantileRandomForestRegressor,
     end
 
     typed_trees = [t for t in trees]
+    # Importances need the trees; compute them now so they survive `keep_trees = false`.
+    featim = _impurity_importances(typed_trees, p)
+    model.keep_trees || (typed_trees = empty(typed_trees))
     return QRFitResult(typed_trees, flat_trees, leaf_idx, leaf_means, y_owned, p,
-                       collect(Symbol, feature_names),
+                       collect(Symbol, feature_names), featim,
                        copy(model.quantiles), model.interpolation, model.weighted)
 end
 

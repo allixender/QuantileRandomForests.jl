@@ -17,6 +17,7 @@ All of these are keyword arguments to `QuantileRandomForestRegressor(; …)`.
 | `quantiles` | `Vector{Float64}` | `[0.1, 0.5, 0.9]` | Default quantiles at predict time (any real iterable accepted; overridable per call). |
 | `interpolation` | `Symbol` | `:linear` | Interpolation between leaf values: `:linear`, `:lower`, `:higher`, `:midpoint`, `:nearest`. |
 | `weighted` | `Bool` | `true` | `true` = Meinshausen-exact weighted quantiles; `false` = equal-weight pooling. |
+| `keep_trees` | `Bool` | `true` | Keep the DecisionTree.jl tree objects (for `fitted_params`). Not needed for prediction or importances; `false` saves roughly 40 % of the fit result's memory. |
 | `rng` | `Int` or `AbstractRNG` | `default_rng()` | Random seed or RNG (for reproducibility). |
 
 ## Which ones matter
@@ -44,6 +45,14 @@ happen to live on the model. They are stored in the fit result as defaults, but 
 one of them can be overridden per call in [`predict_quantiles`](@ref) without
 refitting. Setting them on the model only matters when something else drives
 `predict` for you — a pipeline, `evaluate`, or a tuning loop.
+
+**`keep_trees`** does not affect the model at all. The fitted forest is used for
+prediction through compact routing arrays and per-leaf training indices; the original
+`DecisionTree.Root` objects are kept only so that `fitted_params(mach).trees` can hand
+them to you (to inspect splits, or to compute other importance measures later). They
+duplicate the leaf contents and take roughly 40 % of the fit result's memory. Impurity
+importances are computed at fit time either way. Set `keep_trees = false` for large
+forests, or for models you serialize and ship.
 
 !!! note "A single-quantile model"
     If `quantiles` has exactly one element, MLJ's `predict` returns *that* quantile

@@ -194,3 +194,29 @@ function build_tree_and_map(
 
     return tree, flat_tree, leaf_map, leaf_means
 end
+
+# ---- feature importances ------------------------------------------------------
+
+"""
+    _impurity_importances(trees, n_features) -> Vector{Float64}
+
+Forest-level impurity importances, replicating `DecisionTree._build_forest`: normalize
+each tree's `featim` to sum 1, add them up, divide by the tree count. We hold a plain
+`Vector` of `Root`s rather than a `DecisionTree.Ensemble`, so the aggregation is done
+here rather than read off `Ensemble.featim`.
+
+Differs from DecisionTree in one degenerate case: a tree with no splits has
+`sum(featim) == 0`, and normalizing it yields `NaN`s that would poison the whole
+vector. Such trees are skipped. The divisor stays the full tree count, matching
+DecisionTree's convention.
+"""
+function _impurity_importances(trees, n_features::Int)
+    fi = zeros(Float64, n_features)
+    isempty(trees) && return fi
+    for tree in trees
+        ti = DecisionTree.impurity_importance(tree; normalize=true)
+        (isempty(ti) || !all(isfinite, ti)) && continue
+        fi .+= ti
+    end
+    return fi ./ length(trees)
+end

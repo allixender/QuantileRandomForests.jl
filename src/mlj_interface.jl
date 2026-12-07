@@ -83,37 +83,13 @@ MMI.predict_mean(::QuantileRandomForestRegressor, fitresult::QRFitResult, Xdata)
 
 # ---- feature importances ----
 
-"""
-    _impurity_importances(trees, n_features) -> Vector{Float64}
-
-Forest-level impurity importances, replicating `DecisionTree._build_forest`: normalize
-each tree's `featim` to sum 1, add them up, divide by the tree count. We hold a plain
-`Vector` of `Root`s rather than a `DecisionTree.Ensemble`, so the aggregation is done
-here rather than read off `Ensemble.featim`.
-
-Differs from DecisionTree in one degenerate case: a tree with no splits has
-`sum(featim) == 0`, and normalizing it yields `NaN`s that would poison the whole
-vector. Such trees are skipped. The divisor stays the full tree count, matching
-DecisionTree's convention.
-"""
-function _impurity_importances(trees, n_features::Int)
-    fi = zeros(Float64, n_features)
-    isempty(trees) && return fi
-    for tree in trees
-        ti = DecisionTree.impurity_importance(tree; normalize=true)
-        (isempty(ti) || !all(isfinite, ti)) && continue
-        fi .+= ti
-    end
-    return fi ./ length(trees)
-end
-
 MMI.reports_feature_importances(::Type{<:QuantileRandomForestRegressor}) = true
 
 function MMI.feature_importances(::QuantileRandomForestRegressor,
                                  fitresult::QRFitResult, report)
     features = isempty(report.features) ?
         [Symbol("x", j) for j in 1:fitresult.n_features] : report.features
-    fi = _impurity_importances(fitresult.trees, length(features))
+    fi = fitresult.feature_importances
     pairs = Pair.(features, fi)
     sort!(pairs, by = p -> -last(p))     # descending, as MLJDecisionTreeInterface does
     return pairs
@@ -123,8 +99,8 @@ end
 
 function MMI.fitted_params(::QuantileRandomForestRegressor, fitresult::QRFitResult)
     return (
-        trees     = fitresult.trees,
-        n_trees   = length(fitresult.trees),
+        trees     = fitresult.trees,              # empty when keep_trees = false
+        n_trees   = length(fitresult.flat_trees),
         n_train   = length(fitresult.y_train),
         quantiles = fitresult.quantiles,
     )

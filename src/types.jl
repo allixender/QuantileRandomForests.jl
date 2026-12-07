@@ -22,6 +22,11 @@ enabling prediction of arbitrary conditional quantiles at prediction time.
 - `weighted::Bool = true`: If `true`, use Meinshausen-exact weighted quantiles
   (sample `i` gets weight `(1/T) * sum_t 1(i in leaf_t) / |leaf_t|`). If `false`,
   pool leaf values with equal weight (correct only under uniform leaf sizes).
+- `keep_trees::Bool = true`: Keep the `DecisionTree.jl` tree objects in the fit result
+  (exposed via `fitted_params`). They are not needed for prediction or for
+  `feature_importances` (computed at fit time either way), but take a large share of
+  the fit result's memory (roughly 40 %, as they duplicate leaf contents); set `false`
+  to drop them, e.g. for large forests or serialized models.
 - `rng::Union{Int,AbstractRNG} = Random.default_rng()`: Random seed or RNG.
 
 # MLJ usage
@@ -72,6 +77,7 @@ mutable struct QuantileRandomForestRegressor <: MMI.Deterministic
     quantiles::Vector{Float64}
     interpolation::Symbol
     weighted::Bool
+    keep_trees::Bool
     rng::Union{Int,AbstractRNG}
 end
 
@@ -85,12 +91,13 @@ function QuantileRandomForestRegressor(;
     quantiles = [0.1, 0.5, 0.9],
     interpolation::Symbol = :linear,
     weighted::Bool = true,
+    keep_trees::Bool = true,
     rng::Union{Int,AbstractRNG} = Random.default_rng(),
 )
     return QuantileRandomForestRegressor(
         n_trees, max_depth, min_samples_leaf, min_samples_split,
         n_subfeatures, Float64(sampling_fraction), collect(Float64, quantiles),
-        interpolation, weighted, rng,
+        interpolation, weighted, keep_trees, rng,
     )
 end
 
@@ -115,7 +122,8 @@ end
 Fitted result: the DecisionTree roots, flat routing trees, per-leaf training indices,
 and the shared training targets.
 
-- `trees`: `DecisionTree.Root` objects (used for `fitted_params` and `feature_importances`).
+- `trees`: `DecisionTree.Root` objects, exposed via `fitted_params`; empty when the model
+  was fitted with `keep_trees = false`. Not used for prediction.
 - `flat_trees`: contiguous [`FlatTree`](@ref) routing structures (safe under serialization
   and `deepcopy`).
 - `leaf_indices[t][leaf_id]`: original in-bag training indices (with multiplicity)
@@ -126,6 +134,8 @@ and the shared training targets.
 - `n_features`: number of input features seen at fit time.
 - `feature_names`: column names of the training table, in order (empty when fitted on a
   plain matrix). Tables passed at prediction time are checked against them.
+- `feature_importances`: impurity-based importances per feature (normalized per tree,
+  averaged over trees), computed at fit time so they do not depend on `trees`.
 """
 struct QRFitResult{R}
     trees::Vector{R}
@@ -135,6 +145,7 @@ struct QRFitResult{R}
     y_train::Vector{Float64}
     n_features::Int
     feature_names::Vector{Symbol}
+    feature_importances::Vector{Float64}
     quantiles::Vector{Float64}
     interpolation::Symbol
     weighted::Bool

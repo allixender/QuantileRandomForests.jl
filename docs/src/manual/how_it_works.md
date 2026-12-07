@@ -38,9 +38,10 @@ Leaf membership is **in-bag**, matching the reference Python implementations
 appears ``k`` times in its leaf's index list, which is what reproduces bootstrap-count
 weighting.
 
-The fit result stores the original `DecisionTree.Root` trees (for `fitted_params` and
-`feature_importances`), the flat routing trees, per-tree `leaf_id => indices` and
-`leaf_id => mean` vectors, and one shared copy of the training targets.
+The fit result stores the flat routing trees, per-tree `leaf_id => indices` and
+`leaf_id => mean` vectors, one shared copy of the training targets, the impurity
+importances (computed at fit time), and — unless `keep_trees = false` — the original
+`DecisionTree.Root` trees for `fitted_params`.
 
 ## Predict
 

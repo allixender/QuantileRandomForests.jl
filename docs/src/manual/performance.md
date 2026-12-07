@@ -27,6 +27,10 @@ regardless of thread count.
   heap allocations after warmup.
 - Each tree is stored as a contiguous [`FlatTree`](@ref) routing array plus direct vector
   indexing into `leaf_indices` (no `Dict` hashing or dynamic dispatch).
+- The original `DecisionTree.Root` objects are kept by default for `fitted_params`, but
+  are not used for prediction and duplicate the leaf contents: about 40 % of the fit
+  result (measured: 5.9 of 13.5 MiB for 200 trees on 2000 × 5). Fit with
+  `keep_trees = false` to drop them; predictions and importances are unchanged.
 
 !!! warning "Buffers belong to tasks, not to threads"
     An earlier version sized the prediction buffers `Threads.nthreads()` and indexed

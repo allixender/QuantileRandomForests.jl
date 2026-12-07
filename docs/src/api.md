@@ -54,8 +54,8 @@ The model implements the following `MLJModelInterface` methods; consult the
 | `predict_mean` | Fast conditional mean (`E[Y | X = x]`) via precomputed leaf means. |
 | `predict_median` | Median (`q = 0.5`), matching `predict` for multi-quantile models. |
 | `reformat` / `selectrows` | Data front end: table → `Matrix{Float64}` once, folds as views; the predict side carries column names so `predict` can check them. |
-| `fitted_params` | `(trees, n_trees, n_train, quantiles)`. |
-| `feature_importances` | Impurity-based, `Symbol => Float64`, descending, sums to 1. |
+| `fitted_params` | `(trees, n_trees, n_train, quantiles)`; `trees` is empty when fitted with `keep_trees = false`. |
+| `feature_importances` | Impurity-based, `Symbol => Float64`, descending, sums to 1. Computed at fit time, so available with `keep_trees = false`. |
 | `clean!` | Resets out-of-range hyperparameters with a message (does not throw). |
 | `metadata_model` | `input_scitype = Table(Continuous, Count)`, `target_scitype = AbstractVector{Continuous}`. |
 

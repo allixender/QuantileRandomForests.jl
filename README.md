@@ -122,6 +122,7 @@ Set via keyword arguments to `QuantileRandomForestRegressor(; …)`.
 | `quantiles` | `Vector{Float64}` | `[0.1, 0.5, 0.9]` | Default quantiles at predict time (overridable per call). |
 | `interpolation` | `Symbol` | `:linear` | Interpolation between leaf values: `:linear`, `:lower`, `:higher`, `:midpoint`, `:nearest`. |
 | `weighted` | `Bool` | `true` | `true` = Meinshausen-exact weighted quantiles; `false` = equal-weight pooling. |
+| `keep_trees` | `Bool` | `true` | Keep the DecisionTree.jl tree objects (for `fitted_params`). Not needed for prediction or importances; `false` saves roughly 40 % of the fit result's memory. |
 | `rng` | `Int` or `AbstractRNG` | `default_rng()` | Random seed or RNG (for reproducibility). |
 
 Hyperparameters are validated by MLJ's `clean!`: out-of-range values are reset to

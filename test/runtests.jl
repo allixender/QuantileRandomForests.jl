@@ -511,6 +511,41 @@ MMI.predict(::_DummyDet, ::Symbol, Xd) = zeros(MLJBase.nrows(Xd))
         @test length(MLJBase.feature_importances(mach)) == 3
     end
 
+    @testset "keep_trees = false drops trees, nothing else changes" begin
+        Xt = (a = X[:, 1], b = X[:, 2], c = X[:, 3])
+        m_keep = QuantileRandomForestRegressor(n_trees=40, rng=31)
+        m_drop = QuantileRandomForestRegressor(n_trees=40, rng=31, keep_trees=false)
+        @test m_keep.keep_trees && !m_drop.keep_trees
+
+        fr_keep = QRF.fit!(m_keep, Xt, y)
+        fr_drop = QRF.fit!(m_drop, Xt, y)
+        @test length(fr_keep.trees) == 40
+        @test isempty(fr_drop.trees)
+        @test length(fr_drop.flat_trees) == 40
+
+        # Same RNG -> same forest: identical predictions and importances
+        @test predict_quantiles(fr_drop, Xt) == predict_quantiles(fr_keep, Xt)
+        @test predict_mean(fr_drop, Xt) == predict_mean(fr_keep, Xt)
+        @test fr_drop.feature_importances == fr_keep.feature_importances
+        @test fr_keep.feature_importances ≈ QRF._impurity_importances(fr_keep.trees, 3)
+        @test Base.summarysize(fr_drop) < 0.8 * Base.summarysize(fr_keep)
+
+        # MLJ: importances and fitted_params still work without trees
+        mach = MLJBase.machine(m_drop, Xt, y)
+        MLJBase.fit!(mach, verbosity=0)
+        fp = MLJBase.fitted_params(mach)
+        @test isempty(fp.trees)
+        @test fp.n_trees == 40
+        fi = MLJBase.feature_importances(mach)
+        @test first(fi[1]) == :a
+        @test sum(last.(fi)) ≈ 1.0 atol = 1e-8
+
+        # Survives serialization
+        io = IOBuffer(); serialize(io, fr_drop); seekstart(io)
+        fr_rt = deserialize(io)
+        @test predict_quantiles(fr_rt, Xt) == predict_quantiles(fr_drop, Xt)
+    end
+
     @testset "extension error paths and QRFitResult show" begin
         model = QuantileRandomForestRegressor(n_trees=15, rng=1)
         mach_unfit = MLJBase.machine(model, X_tbl, y)
