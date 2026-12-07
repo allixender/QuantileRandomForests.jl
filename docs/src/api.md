@@ -24,6 +24,7 @@ QuantileRandomForestRegressor
 ```@docs
 QuantileRandomForests.fit!
 QuantileRandomForests.QRFitResult
+QuantileRandomForests.FlatTree
 ```
 
 ## Prediction

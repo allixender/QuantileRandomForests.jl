@@ -38,7 +38,8 @@ const REPO_BLOB = "https://github.com/allixender/QuantileRandomForests.jl/blob/m
 design = read(joinpath(DOCS, "..", "misc", "DESIGN.md"), String)
 design = replace(design,
                  r"\]\(\.\./(src|ext)/" => SubstitutionString("]($(REPO_BLOB)/\\1/"),
-                 "](../README.md)" => "](index.md)")
+                 "](../README.md)" => "](index.md)",
+                 r"\]\((SPEC|PLAN|IMPLEMENTATION_LOG)\.md\)" => SubstitutionString("]($(REPO_BLOB)/misc/\\1.md)"))
 write(joinpath(DOCS, "src", "design.md"), design)
 
 # ---- Build ----------------------------------------------------------------------
