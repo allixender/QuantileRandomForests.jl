@@ -16,6 +16,7 @@ jobs:
     name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    continue-on-error: ${{ matrix.version == 'pre' }}
     permissions: # needed to allow julia-actions/cache to proactively delete old caches that it has created
       actions: write
       contents: read
@@ -26,6 +27,7 @@ jobs:
           - '1.10'
           - '1.11'
           - '1.12'
+          - '1.13'
           - 'pre'
         os:
           - ubuntu-latest
@@ -74,4 +76,5 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DOCUMENTER_KEY: ${{ secrets.DOCUMENTER_KEY }}
+          JULIA_NUM_THREADS: '2'
         run: julia --project=docs --color=yes docs/make.jl

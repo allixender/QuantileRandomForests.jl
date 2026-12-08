@@ -15,7 +15,7 @@ everything below assumes them.
 | D1 | Full package with `src/` split into modules + a test suite. | Reusable via `using`, rather than a script. |
 | D2 | **Weighted, Meinshausen-exact** quantiles are the default aggregation. | Faithful to the paper and to scikit-garden / sklearn-quantile. Correct under variable leaf sizes, which pooling is not. Pooling is kept as an option. |
 | D3 | **In-bag leaf membership.** Each leaf stores the bootstrap (in-bag) training indices, with multiplicity. | Matches all three Python references, and reproduces bootstrap-count weighting. |
-| D4 | **Integer leaf IDs + stored indices.** Per tree: `Dict{UInt64,Int}` (`objectid` → leaf id) plus `Vector{Vector{Int}}` (leaf id → original training indices). | One hash lookup per (sample, tree) at predict; O(1) cache-friendly gather. Indices into a shared `y_train`, never copies of `y`. |
+| D4 | **Integer leaf IDs + stored indices.** Per tree: contiguous `FlatTree` routing arrays (originally `Dict{UInt64,Int}` via `objectid`, replaced by `FlatTree` for serialization safety) plus `Vector{Vector{Int}}` (leaf id → original training indices). | Allocation-free array routing at predict; O(1) cache-friendly gather. Indices into a shared `y_train`, never copies of `y`. |
 | D5 | **Five interpolation methods**: `:linear` (default), `:lower`, `:higher`, `:midpoint`, `:nearest`. | Parity with NumPy and quantile-forest. |
 | D6 | The MLJ model is **`Deterministic`**; `predict` returns the median (`q = 0.5`). Arbitrary quantiles go through the exported `predict_quantiles`. | Drop-in for `RandomForestRegressor`; mirrors quantile-forest's `default_quantiles = 0.5`. |
 

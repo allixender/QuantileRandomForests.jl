@@ -78,7 +78,7 @@ qs     = predict_quantiles(result, X; quantiles=[0.1, 0.5, 0.9])
 | Page | Contents |
 |------|----------|
 | [Hyperparameters](@ref) | Every knob, its default, and what it does. |
-| [Prediction API](@ref) | The three ways to get predictions and when to use each. |
+| [Prediction API](@ref) | Point predictions, quantiles, conditional mean, and when to use each. |
 | [Quantile estimation](@ref) | Weighted vs. pooled quantiles, interpolation methods. |
 | [How it works](@ref) | The fit/predict algorithm and its limitations. |
 | [Performance and threading](@ref) | Parallelism, memory layout, tuning for size. |

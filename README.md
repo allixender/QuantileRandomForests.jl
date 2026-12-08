@@ -132,7 +132,7 @@ sane defaults with an explanatory message rather than erroring.
 
 ## Prediction API
 
-There are four ways to get predictions from a single fitted forest:
+There are five ways to get predictions from a single fitted forest:
 
 | Call | Returns | Use when |
 |------|---------|----------|
