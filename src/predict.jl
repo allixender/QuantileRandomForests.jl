@@ -47,16 +47,25 @@ function _predict_chunk!(
     leaf_means = fr.leaf_means
     y_train = fr.y_train
 
+    n_train = length(y_train)
+
+    # Per-task dense accumulators indexed by training sample, reset after every query via
+    # the `touched` list (O(touched), not O(n_train)). See "grouped evaluation" in
+    # quantiles.jl for why this gives the same quantiles as sorting every occurrence.
     if weighted
-        pairs = Tuple{Float64,Float64}[]
-        pbuf = Float64[]
+        wsum = zeros(Float64, n_train)              # summed occurrence weight
+        mmin = fill(typemax(Int32), n_train)        # smallest leaf size -> largest weight
+        mmax = zeros(Int32, n_train)                # largest leaf size -> smallest weight
+        touched = Int[]
+        groups = _WGroup[]
+        pfirst = Float64[]
+        plast = Float64[]
         for s in lo:hi
             if !_load_row!(x_buf, X, s)                 # non-finite feature -> NaN row
                 _nan_row!(out, s)
                 mean_out === nothing || (@inbounds mean_out[s] = NaN)
                 continue
             end
-            empty!(pairs)
             msum = 0.0
             n_nonempty = 0
             for t in 1:T
@@ -69,25 +78,40 @@ function _predict_chunk!(
                     n_nonempty += 1
                 end
                 w = 1.0 / (T * m)
+                m32 = Int32(m)
                 @inbounds for i in L
-                    push!(pairs, (y_train[i], w))
+                    wsum[i] == 0.0 && push!(touched, i)
+                    wsum[i] += w
+                    m32 < mmin[i] && (mmin[i] = m32)
+                    m32 > mmax[i] && (mmax[i] = m32)
                 end
             end
             if mean_out !== nothing
                 @inbounds mean_out[s] = n_nonempty == 0 ? NaN : msum / n_nonempty
             end
-            _weighted_quantiles_from_pairs!(out, s, pairs, pbuf, qs, interpolation)
+            empty!(groups)
+            @inbounds for i in touched
+                push!(groups, (y_train[i], wsum[i], 1.0 / (T * mmax[i]), 1.0 / (T * mmin[i])))
+                wsum[i] = 0.0
+                mmin[i] = typemax(Int32)
+                mmax[i] = Int32(0)
+            end
+            empty!(touched)
+            _weighted_quantiles_from_groups!(out, s, groups, pfirst, plast, qs, interpolation)
         end
     else
-        vb = Float64[]
+        cnt = zeros(Int32, n_train)                 # occurrence count per training sample
+        touched = Int[]
+        groups = Tuple{Float64,Int}[]
+        cend = Int[]
         for s in lo:hi
             if !_load_row!(x_buf, X, s)                 # non-finite feature -> NaN row
                 _nan_row!(out, s)
                 mean_out === nothing || (@inbounds mean_out[s] = NaN)
                 continue
             end
-            empty!(vb)
             ysum = 0.0
+            ntotal = 0
             for t in 1:T
                 lid = _find_leaf_id(flat_trees[t], x_buf)
                 L = @inbounds leaf_indices[t][lid]
@@ -96,14 +120,22 @@ function _predict_chunk!(
                 if mean_out !== nothing
                     ysum += @inbounds leaf_means[t][lid] * m
                 end
+                ntotal += m
                 @inbounds for i in L
-                    push!(vb, y_train[i])
+                    cnt[i] == 0 && push!(touched, i)
+                    cnt[i] += Int32(1)
                 end
             end
             if mean_out !== nothing
-                @inbounds mean_out[s] = isempty(vb) ? NaN : ysum / length(vb)
+                @inbounds mean_out[s] = ntotal == 0 ? NaN : ysum / ntotal
             end
-            _unweighted_quantiles_from_vals!(out, s, vb, qs, interpolation)
+            empty!(groups)
+            @inbounds for i in touched
+                push!(groups, (y_train[i], Int(cnt[i])))
+                cnt[i] = Int32(0)
+            end
+            empty!(touched)
+            _unweighted_quantiles_from_groups!(out, s, groups, cend, qs, interpolation)
         end
     end
     return nothing

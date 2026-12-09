@@ -72,80 +72,146 @@ end
     end
 end
 
-# Internal reusable-buffer paths used by `predict_quantiles` (zero per-sample heap allocs
-# after warmup; `pairs` and `vb` are assumed to hold finite non-NaN values and w > 0).
+# ---- grouped evaluation used by `predict_quantiles` ---------------------------------
+#
+# A query gathers every in-bag leaf member of every tree, so the same training sample
+# typically occurs many times (once per tree whose leaf it shares with the query, plus
+# bootstrap duplicates). Sorting every occurrence is wasteful: on typical forests ~10x
+# more entries than distinct samples. Instead, occurrences are first accumulated per
+# training index, then per distinct target value ("group"), and only the groups are
+# sorted.
+#
+# The result is the same as sorting every occurrence (per-occurrence plotting
+# positions), because interpolation only ever looks at the *last* occurrence of one
+# value and the *first* occurrence of the next; between occurrences of the same value
+# every method returns that value. Occurrences of equal value sort by ascending weight,
+# so a group needs only its total weight and its smallest and largest occurrence weight
+# to reconstruct those two positions. Pooled (unweighted) results are bit-identical;
+# weighted ones agree up to floating-point summation order.
 
-function _weighted_quantiles_from_pairs!(
-    out::Matrix{Float64},
-    row::Int,
-    pairs::Vector{Tuple{Float64,Float64}},
-    pbuf::Vector{Float64},
-    qs::Vector{Float64},
-    method::Symbol,
-)
-    k = length(pairs)
-    nq = length(qs)
-    if k == 0
-        @inbounds for j in 1:nq
-            out[row, j] = NaN
-        end
-        return nothing
-    elseif k == 1
-        v1 = @inbounds pairs[1][1]
-        @inbounds for j in 1:nq
-            out[row, j] = v1
-        end
-        return nothing
-    end
+const _WGroup = NTuple{4,Float64}   # (value, total weight, min weight, max weight)
 
-    sort!(pairs; alg = QuickSort)
-    if !_fill_plotting_positions!(pbuf, pairs)
-        @inbounds for j in 1:nq
-            out[row, j] = NaN
-        end
-        return nothing
-    end
-
-    @inbounds for j in 1:nq
-        out[row, j] = _eval_sorted_weighted_quantile(pairs, pbuf, qs[j], method)
+@inline function _fill_row!(out::Matrix{Float64}, row::Int, v::Float64)
+    @inbounds for j in axes(out, 2)
+        out[row, j] = v
     end
     return nothing
 end
 
-function _unweighted_quantiles_from_vals!(
+# Sort groups by value and merge runs of equal values in place (`isequal`, matching the
+# `isless` order of the sort, so `-0.0` and `0.0` stay separate as before).
+function _sort_merge_wgroups!(groups::Vector{_WGroup})
+    sort!(groups; alg = QuickSort)
+    j = 1
+    @inbounds for g in 2:length(groups)
+        v, W, a, b = groups[g]
+        gv, gW, ga, gb = groups[j]
+        if isequal(v, gv)
+            groups[j] = (gv, gW + W, min(ga, a), max(gb, b))
+        else
+            j += 1
+            groups[j] = groups[g]
+        end
+    end
+    resize!(groups, j)
+    return groups
+end
+
+function _weighted_quantiles_from_groups!(
     out::Matrix{Float64},
     row::Int,
-    vb::Vector{Float64},
+    groups::Vector{_WGroup},
+    pfirst::Vector{Float64},
+    plast::Vector{Float64},
     qs::Vector{Float64},
     method::Symbol,
 )
-    k = length(vb)
-    nq = length(qs)
-    if k == 0
-        @inbounds for j in 1:nq
-            out[row, j] = NaN
-        end
-        return nothing
-    elseif k == 1
-        v1 = @inbounds vb[1]
-        @inbounds for j in 1:nq
-            out[row, j] = v1
-        end
-        return nothing
+    isempty(groups) && return _fill_row!(out, row, NaN)
+    _sort_merge_wgroups!(groups)
+    K = length(groups)
+    K == 1 && return _fill_row!(out, row, @inbounds groups[1][1])
+
+    # Plotting positions (cum - w/2) of each group's first and last occurrence.
+    resize!(pfirst, K)
+    resize!(plast, K)
+    cum = 0.0
+    @inbounds for g in 1:K
+        _, W, a, b = groups[g]
+        pfirst[g] = cum + 0.5 * a
+        cum += W
+        plast[g] = cum - 0.5 * b
+    end
+    cum <= 0.0 && return _fill_row!(out, row, NaN)
+    @inbounds for g in 1:K
+        pfirst[g] /= cum
+        plast[g] /= cum
     end
 
-    sort!(vb; alg = QuickSort)
-    @inbounds for j in 1:nq
-        pos = qs[j] * k + 0.5
-        if pos <= 1.0
-            out[row, j] = vb[1]
+    @inbounds for j in eachindex(qs)
+        q = qs[j]
+        g = searchsortedlast(pfirst, q)
+        out[row, j] = if g == 0
+            groups[1][1]
+        elseif q <= plast[g] || g == K           # inside group g, or past the last one
+            groups[g][1]
+        else                                      # between group g and g + 1
+            denom = pfirst[g + 1] - plast[g]
+            frac = denom == 0.0 ? 0.0 : (q - plast[g]) / denom
+            _interp_quantile(groups[g][1], groups[g + 1][1], frac, method)
+        end
+    end
+    return nothing
+end
+
+# Pooled path: groups are (value, count). `cend` holds each group's last rank.
+function _unweighted_quantiles_from_groups!(
+    out::Matrix{Float64},
+    row::Int,
+    groups::Vector{Tuple{Float64,Int}},
+    cend::Vector{Int},
+    qs::Vector{Float64},
+    method::Symbol,
+)
+    isempty(groups) && return _fill_row!(out, row, NaN)
+    sort!(groups; alg = QuickSort)
+    j = 1
+    @inbounds for g in 2:length(groups)
+        v, c = groups[g]
+        if isequal(v, groups[j][1])
+            groups[j] = (v, groups[j][2] + c)
+        else
+            j += 1
+            groups[j] = groups[g]
+        end
+    end
+    resize!(groups, j)
+    K = j
+    resize!(cend, K)
+    k = 0
+    @inbounds for g in 1:K
+        k += groups[g][2]
+        cend[g] = k
+    end
+    k == 1 && return _fill_row!(out, row, @inbounds groups[1][1])
+
+    @inbounds for jq in eachindex(qs)
+        pos = qs[jq] * k + 0.5
+        out[row, jq] = if pos <= 1.0
+            groups[1][1]
         elseif pos >= k
-            out[row, j] = vb[k]
+            groups[K][1]
         else
             start = floor(Int, pos)
             frac = pos - start
-            out[row, j] = frac == 0.0 ? vb[start] :
-                _interp_quantile(vb[start], vb[start + 1], frac, method)
+            g = searchsortedfirst(cend, start)    # group holding rank `start`
+            lo = groups[g][1]
+            if frac == 0.0
+                lo
+            elseif start < cend[g]                # rank start + 1 has the same value
+                _interp_quantile(lo, lo, frac, method)
+            else
+                _interp_quantile(lo, groups[g + 1][1], frac, method)
+            end
         end
     end
     return nothing
