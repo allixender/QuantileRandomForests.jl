@@ -48,17 +48,26 @@ features tried per split. `max_depth` and `min_samples_leaf` bound tree size; bo
 memory and time.
 
 Prediction cost per query is ``O(T \cdot (\text{depth} + \bar{m}))`` for the routing and
-gathering, plus a single in-place sort of the gathered values per query sample. Larger
-`min_samples_leaf` means more values gathered per tree, so quantile prediction gets
+weight accumulation, plus one ascending pass over the distinct training targets the query
+touched. There is **no per-query sort**: each call sorts the distinct training targets once
+(``O(n \log n)``), and every query adds its leaf weights into those slots. The ordered pass costs
+``O(\min(U, k \log k))``, where ``U`` is the number of distinct targets and ``k`` the number touched.
+Larger `min_samples_leaf` still means more weight updates per tree, so quantile prediction gets
 *slower* as leaves get bigger — the opposite of what happens at fit time.
+
+Earlier versions (≤ 0.2.1) sorted all ``T \cdot \bar{m}`` gathered (value, weight) pairs for
+every query. On a 500-tree, 3,014-sample soil-carbon forest (948 distinct targets,
+~3,200 pairs per query) that sort was 74% of quantile prediction time. Removing it made
+`predict_mean_and_quantiles` 3.2× faster (60,000 rows, 8 threads), with identical means,
+bit-identical pooled quantiles, and weighted quantiles within 1e-10.
 
 By contrast, `predict_mean` uses precomputed `leaf_means` and runs in
 ``O(T \cdot \text{depth})`` with zero leaf-index gathering and zero sorting, while
 `predict_mean_and_quantiles` computes both the mean and all requested quantiles in a
 single traversal pass.
 
-Requesting many quantiles is cheap: the values are gathered and sorted **once per sample**
-and reused across every quantile in the call. Prefer one call with
+Requesting many quantiles is cheap: the weights are accumulated **once per sample** and a
+single ascending pass serves every quantile in the call. Prefer one call with
 `quantiles=[0.05, 0.5, 0.95]` over three calls with one quantile each.
 
 ## Practical notes

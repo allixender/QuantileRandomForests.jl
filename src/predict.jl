@@ -35,9 +35,11 @@ function _predict_chunk!(
     hi::Int,
     fr::QRFitResult,
     X::AbstractMatrix{<:Real},
-    qs::Vector{Float64},
+    qsorted::Vector{Float64},
+    qperm::Vector{Int},
     interpolation::Symbol,
     weighted::Bool,
+    slots::_TargetSlots,
 )
     T = length(fr.flat_trees)
     p = fr.n_features
@@ -45,18 +47,19 @@ function _predict_chunk!(
     flat_trees = fr.flat_trees
     leaf_indices = fr.leaf_indices
     leaf_means = fr.leaf_means
-    y_train = fr.y_train
+    slot_of = slots.slot_of
+    sc = _SlotScratch(length(slots.yu))            # per task: never shared across threads
+    touched = sc.touched
 
     if weighted
-        pairs = Tuple{Float64,Float64}[]
-        pbuf = Float64[]
+        W, wmin, wmax = sc.W, sc.wmin, sc.wmax
         for s in lo:hi
             if !_load_row!(x_buf, X, s)                 # non-finite feature -> NaN row
                 _nan_row!(out, s)
                 mean_out === nothing || (@inbounds mean_out[s] = NaN)
                 continue
             end
-            empty!(pairs)
+            empty!(touched)
             msum = 0.0
             n_nonempty = 0
             for t in 1:T
@@ -70,24 +73,29 @@ function _predict_chunk!(
                 end
                 w = 1.0 / (T * m)
                 @inbounds for i in L
-                    push!(pairs, (y_train[i], w))
+                    u = slot_of[i]
+                    W[u] == 0.0 && push!(touched, u)
+                    W[u] += w
+                    w < wmin[u] && (wmin[u] = w)
+                    w > wmax[u] && (wmax[u] = w)
                 end
             end
             if mean_out !== nothing
                 @inbounds mean_out[s] = n_nonempty == 0 ? NaN : msum / n_nonempty
             end
-            _weighted_quantiles_from_pairs!(out, s, pairs, pbuf, qs, interpolation)
+            _weighted_quantiles_from_slots!(out, s, sc, slots.yu, qsorted, qperm, interpolation)
         end
     else
-        vb = Float64[]
+        cnt = sc.cnt
         for s in lo:hi
             if !_load_row!(x_buf, X, s)                 # non-finite feature -> NaN row
                 _nan_row!(out, s)
                 mean_out === nothing || (@inbounds mean_out[s] = NaN)
                 continue
             end
-            empty!(vb)
+            empty!(touched)
             ysum = 0.0
+            nvals = 0
             for t in 1:T
                 lid = _find_leaf_id(flat_trees[t], x_buf)
                 L = @inbounds leaf_indices[t][lid]
@@ -96,17 +104,28 @@ function _predict_chunk!(
                 if mean_out !== nothing
                     ysum += @inbounds leaf_means[t][lid] * m
                 end
+                nvals += m
                 @inbounds for i in L
-                    push!(vb, y_train[i])
+                    u = slot_of[i]
+                    cnt[u] == 0 && push!(touched, u)
+                    cnt[u] += 1
                 end
             end
             if mean_out !== nothing
-                @inbounds mean_out[s] = isempty(vb) ? NaN : ysum / length(vb)
+                @inbounds mean_out[s] = nvals == 0 ? NaN : ysum / nvals
             end
-            _unweighted_quantiles_from_vals!(out, s, vb, qs, interpolation)
+            _unweighted_quantiles_from_slots!(out, s, sc, slots.yu, qsorted, qperm, interpolation)
         end
     end
     return nothing
+end
+
+# Everything `_predict_chunk!` needs that depends only on the call, built once per call:
+# the ascending quantile order and the target slot table. Not stored in `QRFitResult`, so
+# fitted results serialized by earlier versions keep loading unchanged.
+function _quantile_plan(fr::QRFitResult, qs::Vector{Float64})
+    qperm = sortperm(qs)
+    return qs[qperm], qperm, _target_slots(fr.y_train)
 end
 
 function _predict_mean_chunk!(
@@ -214,7 +233,8 @@ lower, median, upper = qs[:, 1], qs[:, 2], qs[:, 3]
 Samples are split into contiguous chunks, one `Threads.@spawn`ed task per chunk (when
 multiple threads and rows are available). Each task owns reusable scratch buffers and
 copies each query row into an L1-contiguous buffer, traverses [`FlatTree`](@ref) routing
-arrays, and sorts gathered values **once per sample** for all requested quantiles.
+arrays, and accumulates leaf weights into the distinct training targets (sorted once per
+call), so no per-sample sort is needed; one ascending pass yields all requested quantiles.
 
 See also [`predict_mean_and_quantiles`](@ref), [`predict_mean`](@ref),
 [`predict_median`](@ref), [`QuantileRandomForestRegressor`](@ref).
@@ -232,15 +252,16 @@ function predict_quantiles(
     out = Matrix{Float64}(undef, ns, nq)
     (ns == 0 || nq == 0) && return out
 
+    qsorted, qperm, slots = _quantile_plan(fr, qs)
     nchunks = max(1, min(Threads.nthreads(), ns))
     if nchunks == 1
-        _predict_chunk!(out, nothing, 1, ns, fr, X, qs, interpolation, weighted)
+        _predict_chunk!(out, nothing, 1, ns, fr, X, qsorted, qperm, interpolation, weighted, slots)
     else
         chunk = cld(ns, nchunks)
         @sync for lo in 1:chunk:ns
             hi = min(lo + chunk - 1, ns)
             Threads.@spawn _predict_chunk!(
-                out, nothing, lo, hi, fr, X, qs, interpolation, weighted,
+                out, nothing, lo, hi, fr, X, qsorted, qperm, interpolation, weighted, slots,
             )
         end
     end
@@ -372,15 +393,16 @@ function predict_mean_and_quantiles(
     nq == 0 && return (mean = MMI.predict_mean(fr, X; weighted = weighted), quantiles = q_out)
 
     mean_out = Vector{Float64}(undef, ns)
+    qsorted, qperm, slots = _quantile_plan(fr, qs)
     nchunks = max(1, min(Threads.nthreads(), ns))
     if nchunks == 1
-        _predict_chunk!(q_out, mean_out, 1, ns, fr, X, qs, interpolation, weighted)
+        _predict_chunk!(q_out, mean_out, 1, ns, fr, X, qsorted, qperm, interpolation, weighted, slots)
     else
         chunk = cld(ns, nchunks)
         @sync for lo in 1:chunk:ns
             hi = min(lo + chunk - 1, ns)
             Threads.@spawn _predict_chunk!(
-                q_out, mean_out, lo, hi, fr, X, qs, interpolation, weighted,
+                q_out, mean_out, lo, hi, fr, X, qsorted, qperm, interpolation, weighted, slots,
             )
         end
     end

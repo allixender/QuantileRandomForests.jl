@@ -48,8 +48,9 @@ importances (computed at fit time), and — unless `keep_trees = false` — the 
 For each query ``x``:
 
 - `predict_quantiles` drops ``x`` down every tree to a leaf, gathers that leaf's
-  training targets with the weights described in [Quantile estimation](@ref), and sorts
-  once per sample to compute all requested quantiles.
+  training targets with the weights described in [Quantile estimation](@ref), adds them
+  into the distinct training targets (sorted once per call), and evaluates all requested
+  quantiles in one ascending pass — no per-sample sort.
 - `predict_mean` routes ``x`` through the flat trees and averages the precomputed
   `leaf_means` directly in ``O(T \cdot \text{depth})`` without gathering indices or
   sorting.

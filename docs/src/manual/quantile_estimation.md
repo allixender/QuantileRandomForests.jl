@@ -72,8 +72,16 @@ The underlying weighted quantile uses a **Hazen-type plotting position**
 (`cumw - w/2`), matching the reference QRF implementations (scikit-garden,
 sklearn-quantile). With equal weights it reduces to a standard percentile, and differs
 slightly from NumPy's — and `Statistics.quantile`'s — type-7 definition. That is a
-difference of convention, not an error: it is what makes results comparable with the
-Python quantile-forest implementations.
+difference of convention, not an error.
+
+Prediction evaluates this definition without sorting per sample (since 0.2.2). It keeps, per
+distinct training target, the total weight and the smallest and largest single weight. Those
+fix the plotting positions of the first and last pair in that target's run of equal values,
+and nothing in between matters. Pooled quantiles (`weighted = false`) are bit-identical to the
+sort-based definition. Weighted quantiles agree up to floating-point summation order: within
+~1e-10 for `:linear`. Methods that jump exactly on a plotting position (`:lower`, `:higher`,
+`:nearest`, `:midpoint`) can pick the neighbouring value when `q` lands within rounding of
+one. `weighted_quantile` itself still sorts its inputs.
 
 ## The primitive
 

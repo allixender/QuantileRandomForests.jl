@@ -115,3 +115,31 @@ Workload: `n_train=500`, `n_test=200`, `p=5`, `n_trees=100`, `min_samples_leaf=1
 | `predict_quantiles` | `weighted = false` | 32.04 ms | 101,016 bytes |
 | `predict_mean_and_quantiles` | `weighted = false` | 32.28 ms | 102,712 bytes |
 | `predict_mean` | `weighted = false` | **19.6 ms** | **3,072 bytes** |
+
+---
+
+## Phase 3: Sort-Free Quantile Prediction (0.2.2, 2026-12-11)
+
+### Motivation
+Profiling the SoilDggsRF national res-14 prediction (500 trees, `n_train = 3,014`, **948 distinct targets**, ~3,181 gathered pairs per query) showed the per-query `sort!(pairs)` taking **74%** of `predict_mean_and_quantiles`, with tree traversal at 16%. `quantile-forest` 1.4.2 (read from its Cython source) avoids this by sorting `y` once at fit time and adding weights into a dense sorted-target vector at predict time.
+
+### Versioning & superseded branch
+Developed against local 0.1.0 (`6fe0348`) and first labelled 0.1.1; rebased onto `origin/main` v0.2.1 (`b17d079`, CI/doc changes only, no source changes) and released as **0.2.2**. The planned rule option moves to 0.3.0. This supersedes the WIP branch `perf/grouped-quantile-sort` (`7167b5f`, 2026-12-09), which grouped occurrences per training sample and sorted the groups per query. Same reconstruction idea (group total + min/max occurrence weight); here the distinct targets are sorted once per call instead. Head-to-head on a SOC-shaped forest (n_train 3014, 500 trees, leaf 5, 20k rows, 8 threads, weighted/pooled): 293 distinct y: orig 0.80/0.50 s, branch 0.51/0.43 s, this 0.39/0.33 s; 2,975 distinct y: 0.81/0.56, 0.49/0.42, 0.48/0.38 s. Both match the sort-based results equally (pooled bit-identical, weighted max |Δ| ≈ 1.4e-10).
+
+### Design & Implementation Notes
+- Distinct training targets are sorted once **per predict call** (`_TargetSlots`). `QRFitResult` is unchanged, so 0.2.1 serialized results load and predict.
+- The weighted kernel keeps per-slot `(W, w_min, w_max)`: the first and last pair of a run of equal values in the `(value, weight)`-sorted list sit at `B + w_min/2` and `B + W - w_max/2`, and interpolation only ever crosses run boundaries. The pooled kernel keeps integer counts.
+- Touched slots are ordered by a full scan when `U ≤ 8 · touched`, otherwise by sorting the touched list (`_order_touched!`). Both give the same order, covered by tests.
+- The sort-based kernels (`_weighted_quantiles_from_pairs!`, `_unweighted_quantiles_from_vals!`) remain as the reference the tests compare against.
+- Equivalence: the pooled path is bit-identical. The weighted path matches to floating-point summation order (`:linear` within 1e-9 × target range in tests). The methods that jump exactly at a plotting position (`:lower`, `:higher`, `:nearest`, `:midpoint`) can take the neighbouring value when `q` hits a position within rounding. q = 0.5 with symmetric leaf weights does this, which surfaced for `:midpoint` during testing.
+
+### Verification & Benchmark
+- `JULIA_NUM_THREADS=1` `Pkg.test()`: **405 / 405 passed** (19.96 s). `JULIA_NUM_THREADS=2`: **405 / 405 passed** (19.3 s). The new reference-equivalence testset has 47 checks.
+- Micro-benchmark, same data for both versions (`n_train=500`, `n_test=200`, `p=5`, `n_trees=100`, `min_samples_leaf=10`, 10 quantiles `0.05:0.1:0.95`, `JULIA_NUM_THREADS=2`, minimum of 20 after warmup; the 0.2.1 copy was taken with `git archive HEAD`):
+
+| Mode | 0.2.1 | 0.2.2 | 0.2.1 Allocated | 0.2.2 Allocated |
+|---|---:|---:|---:|---:|
+| `weighted = true` | 8.42 ms | **1.45 ms** (5.8×) | 295,776 bytes | **100,128 bytes** |
+| `weighted = false` | 3.51 ms | **1.06 ms** (3.3×) | 113,792 bytes | **100,128 bytes** |
+
+- SoilDggsRF `f1_r14_prod` bundle, 60,000 Tartu rows, 8 threads, `qs = [0.95, 0.05, 0.5, 0.25, 0.5]`: `predict_mean_and_quantiles` **1.88 s → 0.58 s**, pooled `predict_quantiles` 1.11 s → 0.45 s. Means identical; pooled quantiles bit-identical; weighted 91.2% bit-identical, max |Δ| `7.67e-11`, **0 differences after `Float32` cast**.

@@ -245,6 +245,27 @@ conclusions are about *this model*, not about that script.
   6.706 LHC vs. 6.750 TPE; QRF 6.921 LHC vs. 6.906 TPE) — both differences within noise.
   Do not claim a tuner win on this evidence.
 
+## Sort-free quantile prediction (0.2.2, 2026-12-11)
+
+Prediction used to gather every (value, weight) pair over all trees and sort them per query.
+On the SoilDggsRF production forest (500 trees, 3,014 training samples, 948 distinct targets,
+~3,181 pairs per query) that sort was **74%** of `predict_mean_and_quantiles`, and tree
+traversal 16%. It now accumulates weights into the distinct training targets, which are sorted
+once per call (`_TargetSlots`), and evaluates the existing plotting-position definition from
+per-slot `(W, w_min, w_max)` (weighted) or counts (pooled):
+
+- Mean: identical. Pooled quantiles: bit-identical. Weighted quantiles: within 7.7e-11 for
+  `:linear` on 60,000 production rows (0 of 180,000 values differ after a `Float32` cast).
+- Speed: 1.88 s → 0.58 s for weighted mean + 3 quantiles over 60,000 rows (8 threads); pooled
+  1.11 s → 0.45 s.
+- `QRFitResult` is unchanged (the slot table is built per call), so results serialized by
+  0.2.1 still load and predict.
+- The sort-based kernels stay in `src/quantiles.jl` as the reference the test suite checks
+  against.
+
+A decomposition-invariant quantile rule and the Python-parity corrections are planned
+separately in [PLAN.md](PLAN.md) (Phase 4).
+
 ## Open work
 
 See [`SPEC.md`](SPEC.md), [`PLAN.md`](PLAN.md), and [`IMPLEMENTATION_LOG.md`](IMPLEMENTATION_LOG.md)
@@ -260,6 +281,8 @@ sample). Items remaining out of scope or needing explicit decisions:
   reopened (G4b).
 - **Python parity check** — fit both this package and `quantile-forest` on the same CSV
   and compare coverage and quantile ordering (not exact values; the RNGs differ). Use
-  `max_samples_leaf=None`, `weighted_quantile=True`, `aggregate_leaves_first=True` on
-  the Python side to match this implementation's design.
+  `max_samples_leaf=None`, `weighted_quantile=True`, `aggregate_leaves_first=True` **and
+  `weighted_leaves=True`** on the Python side. `quantile-forest` defaults to
+  `weighted_leaves=False`, which is pooling, not D2. Even then its quantile rule differs (see
+  [PLAN.md](PLAN.md), Phase 4).
 - **Registration** — would make `clean!`-vs-`@mlj_model` worth revisiting.

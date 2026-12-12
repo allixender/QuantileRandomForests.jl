@@ -72,8 +72,10 @@ end
     end
 end
 
-# Internal reusable-buffer paths used by `predict_quantiles` (zero per-sample heap allocs
-# after warmup; `pairs` and `vb` are assumed to hold finite non-NaN values and w > 0).
+# Sort-based reference kernels: gather every (value, weight) pair, sort, then evaluate.
+# Prediction no longer uses them (see the slot kernels below). The test suite keeps them
+# as the reference definition the slot kernels must reproduce. `pairs` and `vb` are assumed
+# to hold finite non-NaN values and w > 0.
 
 function _weighted_quantiles_from_pairs!(
     out::Matrix{Float64},
@@ -146,6 +148,203 @@ function _unweighted_quantiles_from_vals!(
             frac = pos - start
             out[row, j] = frac == 0.0 ? vb[start] :
                 _interp_quantile(vb[start], vb[start + 1], frac, method)
+        end
+    end
+    return nothing
+end
+
+# ---------------------------------------------------------------------------------------
+# Sort-free slot kernels used by prediction.
+#
+# Training targets are mapped once per predict call to "slots": the distinct values of
+# `y_train` in ascending order. A query accumulates, per touched slot, what the sort-based
+# kernels need from that slot's run of equal values in the (value, weight)-sorted pair list:
+#   weighted:   total weight W, smallest weight wmin (first pair of the run), largest wmax (last)
+#   unweighted: pair count
+# One ascending pass over the touched slots then evaluates all quantiles. This reproduces
+# the per-pair midpoint plotting-position definition of `_weighted_quantiles_from_pairs!` /
+# `_unweighted_quantiles_from_vals!` without sorting per query. The unweighted path is exact
+# (integer ranks). The weighted path sums weights per slot rather than per pair, so plotting
+# positions agree only up to floating-point rounding. Divided by the narrow gaps between
+# neighbouring positions, that typically leaves quantile values within ~1e-11 of the sort-based
+# result. Methods that jump when q sits exactly on a plotting position (:lower, :higher,
+# :nearest, and :midpoint, which returns `lo` there instead of `(lo + hi) / 2`) can then
+# land on the neighbouring value. Symmetric leaf weights make q = 0.5 hit a position exactly,
+# so rounding decides. The default :linear has no such jump.
+# ---------------------------------------------------------------------------------------
+
+struct _TargetSlots
+    yu::Vector{Float64}        # distinct training targets, ascending (`isless` order)
+    slot_of::Vector{Int32}     # training index -> slot in `yu`
+end
+
+function _target_slots(y::Vector{Float64})
+    yu = sort!(unique(y))
+    slot_of = Vector{Int32}(undef, length(y))
+    @inbounds for i in eachindex(y)
+        slot_of[i] = Int32(searchsortedfirst(yu, y[i]))
+    end
+    return _TargetSlots(yu, slot_of)
+end
+
+# Per-task scratch; every touched entry is reset after each query.
+struct _SlotScratch
+    W::Vector{Float64}
+    wmin::Vector{Float64}
+    wmax::Vector{Float64}
+    cnt::Vector{Int}
+    touched::Vector{Int32}
+end
+
+_SlotScratch(U::Int) = _SlotScratch(zeros(U), fill(Inf, U), zeros(U), zeros(Int, U), Int32[])
+
+# Put the touched slot ids in ascending order: scan all U slots when that is cheap relative
+# to the number touched, otherwise sort the (short) touched list. Both give the same order.
+const _SCAN_FACTOR = 8
+
+@inline function _order_touched!(touched::Vector{Int32}, marks::AbstractVector,
+                                 factor::Int = _SCAN_FACTOR)
+    U = length(marks)
+    if U <= factor * length(touched)
+        j = 0
+        @inbounds for u in 1:U
+            if !iszero(marks[u])
+                j += 1
+                touched[j] = Int32(u)
+            end
+        end
+    else
+        sort!(touched)
+    end
+    return touched
+end
+
+function _weighted_quantiles_from_slots!(
+    out::Matrix{Float64},
+    row::Int,
+    sc::_SlotScratch,
+    yu::Vector{Float64},
+    qsorted::Vector{Float64},
+    qperm::Vector{Int},
+    method::Symbol,
+)
+    touched = sc.touched
+    nq = length(qsorted)
+    if isempty(touched)
+        @inbounds for j in 1:nq
+            out[row, j] = NaN
+        end
+        return nothing
+    end
+    _order_touched!(touched, sc.W)
+    W, wmin, wmax = sc.W, sc.wmin, sc.wmax
+
+    total = 0.0
+    @inbounds for u in touched
+        total += W[u]
+    end
+
+    @inbounds begin
+        qi = 1
+        B = 0.0                 # cumulative weight before the current slot
+        prev_u = Int32(0)
+        prev_pl = 0.0           # plotting position of the previous slot's last pair
+        for u in touched
+            # first pair of this run: cum = B + wmin, position = cum - wmin/2
+            pf = ((B + wmin[u]) - 0.5 * wmin[u]) / total
+            while qi <= nq && qsorted[qi] < pf
+                q = qsorted[qi]
+                if prev_u == 0
+                    out[row, qperm[qi]] = yu[u]                   # below the first position
+                else
+                    denom = pf - prev_pl
+                    frac = denom == 0.0 ? 0.0 : (q - prev_pl) / denom
+                    out[row, qperm[qi]] = _interp_quantile(yu[prev_u], yu[u], frac, method)
+                end
+                qi += 1
+            end
+            B += W[u]
+            pl = (B - 0.5 * wmax[u]) / total                     # last pair of this run
+            while qi <= nq && qsorted[qi] <= pl
+                out[row, qperm[qi]] = yu[u]                       # inside this run of equal values
+                qi += 1
+            end
+            prev_u = u
+            prev_pl = pl
+        end
+        while qi <= nq
+            out[row, qperm[qi]] = yu[prev_u]                      # above the last position
+            qi += 1
+        end
+
+        for u in touched
+            W[u] = 0.0
+            wmin[u] = Inf
+            wmax[u] = 0.0
+        end
+    end
+    return nothing
+end
+
+function _unweighted_quantiles_from_slots!(
+    out::Matrix{Float64},
+    row::Int,
+    sc::_SlotScratch,
+    yu::Vector{Float64},
+    qsorted::Vector{Float64},
+    qperm::Vector{Int},
+    method::Symbol,
+)
+    touched = sc.touched
+    nt = length(touched)
+    nq = length(qsorted)
+    if nt == 0
+        @inbounds for j in 1:nq
+            out[row, j] = NaN
+        end
+        return nothing
+    end
+    _order_touched!(touched, sc.cnt)
+    cnt = sc.cnt
+
+    @inbounds begin
+        k = 0
+        for u in touched
+            k += cnt[u]
+        end
+        if k == 1
+            v1 = yu[touched[1]]
+            for j in 1:nq
+                out[row, j] = v1
+            end
+        else
+            p = 1                       # slot (index into `touched`) holding rank `start`
+            cend = cnt[touched[1]]      # last rank inside slot `p`
+            for j in 1:nq
+                pos = qsorted[j] * k + 0.5
+                if pos <= 1.0
+                    out[row, qperm[j]] = yu[touched[1]]
+                elseif pos >= k
+                    out[row, qperm[j]] = yu[touched[nt]]
+                else
+                    start = floor(Int, pos)
+                    frac = pos - start
+                    while cend < start
+                        p += 1
+                        cend += cnt[touched[p]]
+                    end
+                    lo = yu[touched[p]]
+                    if frac == 0.0
+                        out[row, qperm[j]] = lo
+                    else
+                        hi = start + 1 <= cend ? lo : yu[touched[p + 1]]
+                        out[row, qperm[j]] = _interp_quantile(lo, hi, frac, method)
+                    end
+                end
+            end
+        end
+        for u in touched
+            cnt[u] = 0
         end
     end
     return nothing

@@ -604,6 +604,83 @@ MMI.predict(::_DummyDet, ::Symbol, Xd) = zeros(MLJBase.nrows(Xd))
         end
     end
 
+    @testset "sort-free slot kernels reproduce the sort-based reference" begin
+        # Reference: gather every (value, weight) pair and use the sort-based kernels.
+        function ref_predict(fr, Xq, qs, method, weighted)
+            T = length(fr.flat_trees)
+            out = Matrix{Float64}(undef, size(Xq, 1), length(qs))
+            pairs = Tuple{Float64,Float64}[]; pbuf = Float64[]; vb = Float64[]
+            for s in axes(Xq, 1)
+                x = Xq[s, :]
+                empty!(pairs); empty!(vb)
+                for t in 1:T
+                    L = fr.leaf_indices[t][QRF._find_leaf_id(fr.flat_trees[t], x)]
+                    m = length(L)
+                    m == 0 && continue
+                    for i in L
+                        weighted ? push!(pairs, (fr.y_train[i], 1.0 / (T * m))) : push!(vb, fr.y_train[i])
+                    end
+                end
+                weighted ? QRF._weighted_quantiles_from_pairs!(out, s, pairs, pbuf, qs, method) :
+                           QRF._unweighted_quantiles_from_vals!(out, s, vb, qs, method)
+            end
+            return out
+        end
+
+        qs = [0.95, 0.0, 0.05, 0.5, 0.5, 1.0, 1 / 3, 1e-9, 1 - 1e-9, 0.25]   # unsorted, duplicated, endpoints
+        X_q = randn(Random.MersenneTwister(31), 40, 3)
+        y_ties = round.(y; digits=0)                     # heavy ties: few distinct targets
+        cases = [
+            ("continuous, bootstrap", y,      QuantileRandomForestRegressor(n_trees=40, min_samples_leaf=8, sampling_fraction=1.0, rng=5)),
+            ("continuous, subsample", y,      QuantileRandomForestRegressor(n_trees=25, min_samples_leaf=3, sampling_fraction=0.6, rng=6)),
+            ("heavy ties, bootstrap", y_ties, QuantileRandomForestRegressor(n_trees=40, min_samples_leaf=5, sampling_fraction=1.0, rng=7)),
+            ("tiny forest, leaf 1",   y,      QuantileRandomForestRegressor(n_trees=2,  min_samples_leaf=1, sampling_fraction=1.0, rng=8)),
+        ]
+        yrange = maximum(y) - minimum(y)
+        for (label, yy, mdl) in cases
+            fr = QRF.fit!(mdl, X, yy)
+            @testset "$label" begin
+                # Pooled (unweighted) path: integer ranks, bit-identical for every method
+                for m in QRF.INTERPOLATION_METHODS
+                    @test predict_quantiles(fr, X_q; quantiles=qs, interpolation=m, weighted=false) ==
+                          ref_predict(fr, X_q, qs, m, false)
+                end
+                # Weighted path, :linear (continuous in q): equal up to floating-point rounding
+                for m in (:linear,)
+                    got = predict_quantiles(fr, X_q; quantiles=qs, interpolation=m, weighted=true)
+                    ref = ref_predict(fr, X_q, qs, m, true)
+                    @test maximum(abs.(got .- ref)) <= 1e-9 * yrange
+                end
+                # Discontinuous methods: same value except where q sits within rounding of a
+                # plotting position (then a neighbouring training value is equally valid).
+                for m in (:lower, :higher, :nearest, :midpoint)
+                    got = predict_quantiles(fr, X_q; quantiles=qs, interpolation=m, weighted=true)
+                    ref = ref_predict(fr, X_q, qs, m, true)
+                    @test count(got .!= ref) <= max(1, length(ref) ÷ 100)
+                end
+                # Single-pass mean path uses the same kernels
+                mq = predict_mean_and_quantiles(fr, X_q; quantiles=qs)
+                @test mq.quantiles == predict_quantiles(fr, X_q; quantiles=qs)
+            end
+        end
+
+        # Both slot-ordering strategies (full scan vs sorting the touched list) agree
+        marks = zeros(500)
+        touched = Int32[]
+        for u in shuffle(Random.MersenneTwister(3), 1:500)[1:37]
+            marks[u] = 1.0
+            push!(touched, Int32(u))
+        end
+        by_scan = QRF._order_touched!(copy(touched), marks, typemax(Int) ÷ 1000)
+        by_sort = QRF._order_touched!(copy(touched), marks, 0)
+        @test by_scan == by_sort == sort(touched)
+
+        # Slot table maps every training target to its own value
+        sl = QRF._target_slots(y_ties)
+        @test issorted(sl.yu) && allunique(sl.yu)
+        @test sl.yu[sl.slot_of] == y_ties
+    end
+
     @testset "single-pass mean and quantiles" begin
         # Namespace identity & zero method ambiguities
         @test QRF.predict_mean === MLJBase.predict_mean === MMI.predict_mean
